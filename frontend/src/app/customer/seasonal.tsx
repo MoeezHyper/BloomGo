@@ -1,18 +1,19 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Image } from 'expo-image';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useIsFocused, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PickCard } from '@/components/flowers';
 import { Gutter, Page } from '@/components/layout';
+import { Crossfade, Fade, Rise } from '@/components/motion';
 import { CitySheet, Segmented } from '@/components/pickers';
-import { Chip, EmptyState, ErrorState, FadeIn, Loading, SectionHeader, T, Tap } from '@/components/ui';
+import { Chip, EmptyState, ErrorState, Img, Loading, SectionHeader, T, Tap } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useFetch } from '@/hooks/useFetch';
 import { heroImage } from '@/lib/api';
+import { prefetchImages } from '@/lib/cache';
 import { SPACE_META } from '@/lib/constants';
 import type { Recommendations, SpaceType, Weather } from '@/lib/types';
 import { weatherIcon } from '@/lib/weather';
@@ -21,7 +22,7 @@ import { colors, fonts, radius, space } from '@/theme';
 const SEASON_IMG = { winter: 'keukenhof', spring: 'flowergarden', summer: 'butchart', monsoon: 'greenhouse', autumn: 'cottage' } as const;
 const TONE = {
   alert: { bg: '#FBE7E2', fg: colors.danger },
-  warm: { bg: colors.goldSoft, fg: '#7A5B1E' },
+  warm: { bg: colors.goldSoft, fg: colors.goldText },
   cool: { bg: '#E3EEF2', fg: '#2F5D6E' },
   neutral: { bg: colors.sageSoft, fg: colors.forest },
 };
@@ -51,6 +52,22 @@ export default function Seasonal() {
   const w = weather.data;
   const list = r ? r[tab] : [];
 
+  // Garden edits that keep the same city/space (sunlight, pets…) still change the matches.
+  const reloadRec = useRef(rec.reload);
+  reloadRec.current = rec.reload;
+  const gardenStamp = user?.garden?.updatedAt;
+  const lastStamp = useRef(gardenStamp);
+  useEffect(() => {
+    if (gardenStamp === lastStamp.current) return;
+    lastStamp.current = gardenStamp;
+    reloadRec.current();
+  }, [gardenStamp]);
+
+  // Warm the photos behind all three tabs so switching Blooming / Sow now / Next is instant.
+  useEffect(() => {
+    if (r) prefetchImages([...r.blooming.slice(0, 8), ...r.sowNow.slice(0, 8), ...r.comingSoon.slice(0, 8)].map((p) => p.image));
+  }, [r]);
+
   return (
     <Page
       tabBar
@@ -62,43 +79,53 @@ export default function Seasonal() {
       {focused && <StatusBar style={scrolled ? 'dark' : 'light'} />}
       {/* Season hero */}
       <View style={styles.hero}>
-        <Image source={{ uri: heroImage(SEASON_IMG[(r?.season.id ?? 'autumn') as keyof typeof SEASON_IMG] ?? 'cottage') }} style={StyleSheet.absoluteFill} contentFit="cover" transition={400} />
-        <LinearGradient colors={['rgba(12,28,18,0.6)', 'rgba(12,28,18,0.35)', 'rgba(12,28,18,0.92)']} locations={[0, 0.4, 1]} style={StyleSheet.absoluteFill} />
+        {/* The photo waits for the season (forest backdrop until then) so it never swaps mid-view. */}
+        {r && <Img src={heroImage(SEASON_IMG[r.season.id as keyof typeof SEASON_IMG] ?? 'cottage')} style={StyleSheet.absoluteFill} transition={350} />}
+        {/* Scrim: darker at the top too, so the eyebrow and title read clearly on bright photos. */}
+        <LinearGradient colors={['rgba(10,24,16,0.72)', 'rgba(10,24,16,0.5)', 'rgba(10,24,16,0.94)']} locations={[0, 0.42, 1]} style={StyleSheet.absoluteFill} />
         <Gutter style={{ paddingTop: insets.top + 14 }}>
-          <Tap onPress={() => setPickCity(true)} style={styles.cityPill} scaleTo={0.95}>
+          <Tap onPress={() => setPickCity(true)} style={styles.cityPill} scaleTo={0.95} accessibilityRole="button" accessibilityLabel={`City: ${r?.city.name ?? 'loading'}. Change city`}>
             <Ionicons name="location" size={14} color={colors.forest} />
             <Text style={styles.cityText}>{r?.city.name ?? '…'}</Text>
             <Ionicons name="chevron-down" size={14} color={colors.forest} />
           </Tap>
-          <Text style={styles.eyebrow}>{r ? `${r.season.label} · ${r.monthName}` : 'Seasonal guide'}</Text>
-          <Text style={styles.title}>What to grow{'\n'}right now.</Text>
-          {r && <Text style={styles.sub}>{r.city.zoneLabel} climate · avg {r.avgTemp}°C this month</Text>}
+          <Rise distance={8}>
+            <Text style={styles.eyebrow}>{r ? `${r.season.label} · ${r.monthName}` : 'Seasonal guide'}</Text>
+            <Text style={styles.title} accessibilityRole="header">What to grow{'\n'}right now.</Text>
+            {r && <Text style={styles.sub}>{r.city.zoneLabel} climate · avg {r.avgTemp}°C this month</Text>}
+          </Rise>
 
           {w && (
-            <View style={styles.weatherCard}>
+            <Fade delay={100} style={styles.weatherCard}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
                 <Ionicons name={weatherIcon(w.current.icon)} size={34} color={colors.white} />
                 <View style={{ flex: 1 }}>
                   <Text style={styles.temp}>{w.current.temp}°</Text>
                   <Text style={styles.cond}>{w.current.label} · feels {w.current.feelsLike}°</Text>
                 </View>
-                <View style={{ alignItems: 'flex-end', gap: 4 }}>
-                  <Text style={styles.meta}><Ionicons name="water-outline" size={12} /> {w.current.humidity}%</Text>
-                  <Text style={styles.meta}><Ionicons name="flag-outline" size={12} /> {w.current.wind} km/h</Text>
+                <View style={{ alignItems: 'flex-end', gap: 5 }}>
+                  <View style={styles.metaRow} accessible accessibilityLabel={`Humidity ${w.current.humidity}%`}>
+                    <Ionicons name="water-outline" size={14} color={colors.onDarkMuted} />
+                    <Text style={styles.meta}>{w.current.humidity}%</Text>
+                  </View>
+                  <View style={styles.metaRow} accessible accessibilityLabel={`Wind ${w.current.wind} kilometres per hour`}>
+                    <Ionicons name="flag-outline" size={14} color={colors.onDarkMuted} />
+                    <Text style={styles.meta}>{w.current.wind} km/h</Text>
+                  </View>
                 </View>
               </View>
               <View style={styles.forecast}>
                 {w.daily.slice(0, 7).map((d, i) => (
-                  <View key={d.date} style={{ alignItems: 'center', flex: 1, gap: 4 }}>
-                    <Text style={styles.day}>{i === 0 ? 'Today' : DAY[new Date(d.date).getDay()]}</Text>
-                    <Ionicons name={weatherIcon(d.icon)} size={17} color={colors.white} />
+                  <View key={d.date} style={{ alignItems: 'center', flex: 1, gap: 4 }} accessible accessibilityLabel={`${i === 0 ? 'Today' : DAY[new Date(d.date).getDay()]}: high ${d.max}, low ${d.min}`}>
+                    <Text style={[styles.day, i === 0 && { color: colors.onDark, fontFamily: fonts.semibold }]}>{i === 0 ? 'Today' : DAY[new Date(d.date).getDay()]}</Text>
+                    <Ionicons name={weatherIcon(d.icon)} size={18} color={colors.white} />
                     <Text style={styles.dayTemp}>{d.max}°</Text>
-                    <Text style={[styles.day, { opacity: 0.65 }]}>{d.min}°</Text>
+                    <Text style={styles.dayMin}>{d.min}°</Text>
                   </View>
                 ))}
               </View>
-              {w.source === 'climate' && <Text style={[styles.day, { marginTop: 8 }]}>Offline — showing climate averages</Text>}
-            </View>
+              {w.source === 'climate' && <Text style={[styles.day, { marginTop: 10 }]}>Offline · showing climate averages</Text>}
+            </Fade>
           )}
         </Gutter>
       </View>
@@ -111,15 +138,15 @@ export default function Seasonal() {
           </Gutter>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.gutter, gap: 12 }}>
             {w.tips.map((t, i) => (
-              <FadeIn key={t.title} delay={i * 60}>
+              <Rise key={t.title} index={i}>
                 <View style={[styles.tip, { backgroundColor: TONE[t.tone].bg }]}>
                   <View style={styles.tipIcon}>
                     <Ionicons name={(t.icon + '-outline') in Ionicons.glyphMap ? ((t.icon + '-outline') as any) : (t.icon as any)} size={19} color={TONE[t.tone].fg} />
                   </View>
                   <T variant="subheading" style={{ marginTop: 12 }} color={TONE[t.tone].fg}>{t.title}</T>
-                  <T variant="caption" style={{ marginTop: 4, color: colors.text, lineHeight: 19 }}>{t.text}</T>
+                  <T variant="caption" style={{ marginTop: 4, color: colors.text, fontSize: 13.5, lineHeight: 20 }}>{t.text}</T>
                 </View>
-              </FadeIn>
+              </Rise>
             ))}
           </ScrollView>
         </>
@@ -134,9 +161,9 @@ export default function Seasonal() {
           ))}
         </View>
         {!user?.garden && (
-          <Tap onPress={() => router.push('/settings/garden')} style={styles.personalise} haptic={false}>
+          <Tap onPress={() => router.push('/settings/garden')} style={styles.personalise} haptic={false} accessibilityRole="button">
             <Ionicons name="sparkles-outline" size={16} color={colors.forest} />
-            <T variant="caption" style={{ flex: 1, color: colors.forest }}>Set up your garden profile for sunlight & pet-aware matches.</T>
+            <T variant="caption" style={{ flex: 1, color: colors.forest, fontFamily: fonts.medium }}>Set up your garden profile for sunlight & pet-aware matches.</T>
             <Ionicons name="chevron-forward" size={16} color={colors.forest} />
           </Tap>
         )}
@@ -156,19 +183,25 @@ export default function Seasonal() {
           style={{ marginBottom: 16 }}
         />
         {rec.loading && !r ? (
-          <Loading />
-        ) : rec.error ? (
+          <Loading variant="cards" />
+        ) : rec.error && !r ? (
           <ErrorState message={rec.error} onRetry={rec.refresh} />
-        ) : list.length === 0 ? (
-          <EmptyState icon="flower-outline" title="Nothing here this month" text="Try another tab or check the seasonal calendar." />
         ) : (
-          <View style={{ gap: 12 }}>
-            {list.slice(0, 12).map((p, i) => (
-              <FadeIn key={p.slug} delay={Math.min(i, 6) * 50}>
-                <PickCard pick={p} />
-              </FadeIn>
-            ))}
-          </View>
+          // Tab switches cross-fade; cards are keyed by slug, so a flower that appears in both
+          // lists stays put and only new cards rise in.
+          <Crossfade contentKey={tab}>
+            {list.length === 0 ? (
+              <EmptyState icon="flower-outline" title="Nothing here this month" text="Try another tab or check the seasonal calendar." />
+            ) : (
+              <View style={{ gap: 12 }}>
+                {list.slice(0, 12).map((p, i) => (
+                  <Rise key={p.slug} index={i}>
+                    <PickCard pick={p} />
+                  </Rise>
+                ))}
+              </View>
+            )}
+          </Crossfade>
         )}
       </Gutter>
 
@@ -187,17 +220,20 @@ const styles = StyleSheet.create({
   hero: { paddingBottom: 22, backgroundColor: colors.forest, borderBottomLeftRadius: radius.xl + 4, borderBottomRightRadius: radius.xl + 4, overflow: 'hidden' },
   cityPill: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', backgroundColor: colors.bg, paddingHorizontal: 14, paddingVertical: 8, borderRadius: 999 },
   cityText: { fontFamily: fonts.semibold, fontSize: 14, color: colors.forest },
-  eyebrow: { fontFamily: fonts.semibold, fontSize: 11, letterSpacing: 2.2, color: colors.sage, textTransform: 'uppercase', marginTop: 22 },
+  eyebrow: { fontFamily: fonts.semibold, fontSize: 12.5, lineHeight: 16, letterSpacing: 1.8, color: colors.onDark, textTransform: 'uppercase', marginTop: 22 },
   title: { fontFamily: fonts.serif, fontSize: 40, lineHeight: 45, color: colors.white, marginTop: 8 },
-  sub: { fontFamily: fonts.regular, fontSize: 14, color: 'rgba(255,255,255,0.82)', marginTop: 6 },
-  weatherCard: { marginTop: 22, padding: 16, borderRadius: radius.lg, backgroundColor: 'rgba(255,255,255,0.12)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)' },
-  temp: { fontFamily: fonts.serif, fontSize: 32, lineHeight: 36, color: colors.white },
-  cond: { fontFamily: fonts.medium, fontSize: 13, color: 'rgba(255,255,255,0.85)' },
-  meta: { fontFamily: fonts.medium, fontSize: 12, color: 'rgba(255,255,255,0.85)' },
-  forecast: { flexDirection: 'row', marginTop: 16, paddingTop: 14, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.15)' },
-  day: { fontFamily: fonts.medium, fontSize: 11, color: 'rgba(255,255,255,0.85)' },
-  dayTemp: { fontFamily: fonts.semibold, fontSize: 13, color: colors.white },
+  sub: { fontFamily: fonts.regular, fontSize: 14.5, lineHeight: 20, color: colors.onDarkMuted, marginTop: 6 },
+  // Dark glass (not white glass) so the small forecast text keeps its contrast over the photo.
+  weatherCard: { marginTop: 22, padding: 16, borderRadius: radius.lg, backgroundColor: 'rgba(8,20,13,0.42)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.2)' },
+  temp: { fontFamily: fonts.serif, fontSize: 34, lineHeight: 38, color: colors.white, fontVariant: ['tabular-nums'] },
+  cond: { fontFamily: fonts.medium, fontSize: 14, lineHeight: 19, color: colors.onDarkMuted },
+  metaRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  meta: { fontFamily: fonts.semibold, fontSize: 13, color: colors.onDarkMuted, fontVariant: ['tabular-nums'] },
+  forecast: { flexDirection: 'row', marginTop: 16, paddingTop: 14, borderTopWidth: 1, borderTopColor: 'rgba(255,255,255,0.2)' },
+  day: { fontFamily: fonts.medium, fontSize: 12, lineHeight: 16, color: colors.onDarkMuted },
+  dayTemp: { fontFamily: fonts.semibold, fontSize: 14, lineHeight: 18, color: colors.white, fontVariant: ['tabular-nums'] },
+  dayMin: { fontFamily: fonts.regular, fontSize: 12.5, lineHeight: 16, color: colors.onDarkMuted, fontVariant: ['tabular-nums'] },
   tip: { width: 230, minHeight: 170, padding: 16, borderRadius: radius.lg },
-  tipIcon: { width: 38, height: 38, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.75)', alignItems: 'center', justifyContent: 'center' },
+  tipIcon: { width: 38, height: 38, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.8)', alignItems: 'center', justifyContent: 'center' },
   personalise: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 14, padding: 12, borderRadius: 14, backgroundColor: colors.sageSoft },
 });

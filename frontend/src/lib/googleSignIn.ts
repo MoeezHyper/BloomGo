@@ -1,9 +1,10 @@
-// "Continue with Google" through the browser, so it works in Expo Go:
-// the API runs Google's OAuth flow and returns a Google ID token, which the app
-// then uses to sign in to Firebase.
+// "Continue with Google" through the browser, so it works in Expo Go: the API runs
+// Google's sign-in, verifies the person and keeps the outcome under our random state.
+// The app link only carries that state back; the outcome is collected from the API.
 import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
 import { API_URL } from './api';
+import type { User } from './types';
 
 export class GoogleCancelled extends Error {
   constructor() {
@@ -11,10 +12,11 @@ export class GoogleCancelled extends Error {
   }
 }
 
-type Result = { id_token?: string; error?: string; state?: string };
+export type GoogleOutcome = { token: string; user: User } | { needsProfile: true; ticket: string; email: string; name: string };
+type Result = Partial<{ token: string; user: User; needsProfile: boolean; ticket: string; email: string; name: string; error: string; state: string }>;
 
-// Some Android browsers won't hand the result back through the app link, so the
-// API also keeps it (single use, keyed by our random state) for us to collect.
+// Single use, keyed by our state. Some Android browsers never hand the app link back,
+// so this is also how a sign-in finishes after the browser tab is closed.
 async function collectResult(state: string): Promise<Result | null> {
   try {
     const r = await fetch(`${API_URL}/api/auth/google/result?state=${encodeURIComponent(state)}`);
@@ -24,26 +26,22 @@ async function collectResult(state: string): Promise<Result | null> {
   }
 }
 
-export async function getGoogleIdToken(): Promise<string> {
+export async function googleSignIn(): Promise<GoogleOutcome> {
   const returnUrl = Linking.createURL('google-auth');
   const begin = await fetch(`${API_URL}/api/auth/google/begin`, { method: 'POST' }).catch(() => null);
   if (!begin?.ok) throw new Error(`Can't reach the server at ${API_URL}. Make sure the backend is running.`);
   const { state } = (await begin.json()) as { state: string };
   const start = `${API_URL}/api/auth/google/start?redirect=${encodeURIComponent(returnUrl)}&state=${state}`;
-  const session = await WebBrowser.openAuthSessionAsync(start, returnUrl);
+  // Without the proxy activity, closing the tab returns to this app rather than Expo Go's home.
+  await WebBrowser.openAuthSessionAsync(start, returnUrl, { useProxyActivity: false });
 
-  let result: Result | null;
-  if (session.type === 'success') {
-    const q = Linking.parse(session.url).queryParams ?? {};
-    result = { id_token: q.id_token as string, error: q.error as string, state: q.state as string };
-  } else {
-    result = await collectResult(state);
-  }
+  const result = await collectResult(state);
   if (!result) throw new GoogleCancelled();
   if (result.state !== state) throw new Error('Google sign-in could not be verified. Please try again.');
-  if (result.error) {
-    throw result.error === 'access_denied' ? new GoogleCancelled() : new Error('Google sign-in failed. Please try again.');
-  }
-  if (!result.id_token) throw new Error('Google sign-in failed. Please try again.');
-  return result.id_token;
+  if (result.error === 'access_denied') throw new GoogleCancelled();
+  if (result.error === 'suspended') throw new Error('This account has been suspended. Contact support.');
+  if (result.error) throw new Error('Google sign-in failed. Please try again.');
+  if (result.needsProfile && result.ticket) return { needsProfile: true, ticket: result.ticket, email: result.email ?? '', name: result.name ?? '' };
+  if (result.token && result.user) return { token: result.token, user: result.user };
+  throw new Error('Google sign-in failed. Please try again.');
 }

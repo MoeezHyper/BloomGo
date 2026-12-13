@@ -1,76 +1,79 @@
 const express = require('express');
-const db = require('../db');
-const { auth } = require('../firebase');
+const mongoose = require('mongoose');
+const User = require('../models/User');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { publicUser, ROLES } = require('../utils');
 const { FLOWERS, flowerBySlug } = require('../data/flowers');
+const { emptyProfessional } = require('../services/accounts');
 
 const router = express.Router();
 router.use(requireAuth, requireRole('admin'));
 
-router.get('/stats', (_req, res) => {
-  const users = db.data.users;
-  const byRole = Object.fromEntries(ROLES.map((r) => [r, users.filter((u) => u.role === r).length]));
-  const weekAgo = Date.now() - 7 * 86400000;
-  const favCounts = {};
-  users.forEach((u) => u.favorites.forEach((s) => (favCounts[s] = (favCounts[s] || 0) + 1)));
-  const topFavorites = Object.entries(favCounts)
-    .sort((a, b) => b[1] - a[1])
-    .slice(0, 5)
-    .map(([slug, count]) => ({ slug, count, name: flowerBySlug(slug)?.name, image: flowerBySlug(slug)?.image }));
+const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const findUser = (id) => (mongoose.isValidObjectId(id) ? User.findById(id) : null);
+
+router.get('/stats', async (_req, res) => {
+  const weekAgo = new Date(Date.now() - 7 * 86400000);
+  const [roleCounts, totalUsers, active, suspended, newThisWeek, gardenProfiles, favCounts, recent] = await Promise.all([
+    User.aggregate([{ $group: { _id: '$role', n: { $sum: 1 } } }]),
+    User.countDocuments(),
+    User.countDocuments({ status: 'active' }),
+    User.countDocuments({ status: 'suspended' }),
+    User.countDocuments({ createdAt: { $gt: weekAgo } }),
+    User.countDocuments({ garden: { $ne: null } }),
+    User.aggregate([{ $unwind: '$favorites' }, { $group: { _id: '$favorites', count: { $sum: 1 } } }, { $sort: { count: -1, _id: 1 } }, { $limit: 5 }]),
+    User.find().sort({ createdAt: -1 }).limit(5),
+  ]);
+  const byRole = Object.fromEntries(ROLES.map((r) => [r, roleCounts.find((x) => x._id === r)?.n || 0]));
   res.json({
-    totalUsers: users.length,
+    totalUsers,
     byRole,
-    active: users.filter((u) => u.status === 'active').length,
-    suspended: users.filter((u) => u.status === 'suspended').length,
-    newThisWeek: users.filter((u) => new Date(u.createdAt).getTime() > weekAgo).length,
-    gardenProfiles: users.filter((u) => u.garden).length,
+    active,
+    suspended,
+    newThisWeek,
+    gardenProfiles,
     flowers: FLOWERS.length,
-    topFavorites,
-    recent: [...users]
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, 5)
-      .map(publicUser),
+    topFavorites: favCounts.map(({ _id: slug, count }) => ({ slug, count, name: flowerBySlug(slug)?.name, image: flowerBySlug(slug)?.image })),
+    recent: recent.map(publicUser),
   });
 });
 
-router.get('/users', (req, res) => {
-  const q = String(req.query.q || '').toLowerCase();
+router.get('/users', async (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase();
   const role = req.query.role;
-  let list = db.data.users;
-  if (role && ROLES.includes(role)) list = list.filter((u) => u.role === role);
-  if (q) list = list.filter((u) => u.name.toLowerCase().includes(q) || u.email.includes(q));
-  res.json({ users: [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(publicUser) });
+  const filter = {};
+  if (role && ROLES.includes(role)) filter.role = role;
+  if (q) {
+    const re = new RegExp(escapeRe(q), 'i');
+    filter.$or = [{ name: re }, { email: re }];
+  }
+  const users = await User.find(filter).sort({ createdAt: -1 });
+  res.json({ users: users.map(publicUser) });
 });
 
-router.get('/users/:id', (req, res) => {
-  const u = db.data.users.find((x) => x.id === req.params.id);
+router.get('/users/:id', async (req, res) => {
+  const u = await findUser(req.params.id);
   if (!u) return res.status(404).json({ error: 'User not found.' });
   res.json({ user: publicUser(u) });
 });
 
 router.patch('/users/:id', async (req, res) => {
-  const u = db.data.users.find((x) => x.id === req.params.id);
+  const u = await findUser(req.params.id);
   if (!u) return res.status(404).json({ error: 'User not found.' });
-  if (u.id === req.user.id) return res.status(400).json({ error: 'You cannot change your own admin account here.' });
+  if (u._id.equals(req.user._id)) return res.status(400).json({ error: 'You cannot change your own admin account here.' });
   const { status, role } = req.body;
   if (status !== undefined) {
     if (!['active', 'suspended'].includes(status)) return res.status(400).json({ error: 'Invalid status.' });
-    if (u.uid) {
-      // Disabled Firebase accounts can't sign in; revoking ends existing sessions.
-      await auth.updateUser(u.uid, { disabled: status === 'suspended' });
-      if (status === 'suspended') await auth.revokeRefreshTokens(u.uid);
-    }
+    // Suspending ends every session on every device.
+    if (status === 'suspended' && u.status !== 'suspended') u.tokenVersion = (u.tokenVersion || 0) + 1;
     u.status = status;
   }
   if (role !== undefined) {
     if (!ROLES.includes(role)) return res.status(400).json({ error: 'Invalid role.' });
     u.role = role;
-    if (role !== 'customer' && role !== 'admin' && !u.professional) {
-      u.professional = { skills: [], experienceYears: 0, serviceAreas: [u.city], availableDays: [], hours: '', bio: '', rate: 0 };
-    }
+    if (role !== 'customer' && role !== 'admin' && !u.professional) u.professional = emptyProfessional(u.city);
   }
-  db.save();
+  await u.save();
   res.json({ user: publicUser(u) });
 });
 

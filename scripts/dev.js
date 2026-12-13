@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // One command to develop: boots the Android emulator (if nothing is connected),
-// starts the Firebase Auth Emulator (unless a real Firebase project is configured),
-// starts the API with auto-reload, then launches Expo on the device.
+// starts a local MongoDB (unless backend/.env points at another one), starts the API
+// with auto-reload, then launches Expo on the device.
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const net = require('net');
@@ -12,9 +12,7 @@ const ROOT = path.resolve(__dirname, '..');
 const BACKEND = path.join(ROOT, 'backend');
 const FRONTEND = path.join(ROOT, 'frontend');
 const API_PORT = Number(process.env.PORT) || 4000;
-const FIREBASE_PORT = 9099;
-const FIREBASE_PROJECT = 'demo-shgds';
-const FIREBASE_DATA = path.join(ROOT, '.firebase-emulator');
+const MONGO_PORT = 27017;
 const emulatorOnly = process.argv.includes('--emulator-only');
 const isWin = process.platform === 'win32';
 
@@ -61,7 +59,7 @@ if (SDK) {
   if (!env.ANDROID_AVD_HOME && isWin && fs.existsSync('D:\\.android\\avd')) env.ANDROID_AVD_HOME = 'D:\\.android\\avd';
 }
 
-// Minimal KEY=VALUE reader for frontend/.env.
+// Minimal KEY=VALUE reader for backend/.env.
 function readEnvFile(file) {
   if (!fs.existsSync(file)) return {};
   return Object.fromEntries(
@@ -73,8 +71,8 @@ function readEnvFile(file) {
       .map((m) => [m[1], m[2].replace(/^['"]|['"]$/g, '')])
   );
 }
-// A real Firebase project is used when its web API key is in frontend/.env.
-const useFirebaseEmulator = !readEnvFile(path.join(FRONTEND, '.env')).EXPO_PUBLIC_FIREBASE_API_KEY;
+// A MongoDB connection string in backend/.env (Atlas, or an installed server) wins.
+const customMongo = !!(process.env.MONGODB_URI || readEnvFile(path.join(BACKEND, '.env')).MONGODB_URI);
 
 const run = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', env });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -145,60 +143,66 @@ function prefixPipe(stream, out, prefix, filter = () => true) {
   });
 }
 
-const firebaseCli = path.join(ROOT, 'node_modules', 'firebase-tools', 'lib', 'bin', 'firebase.js');
-
-async function firebaseReady() {
-  return fetch(`http://127.0.0.1:${FIREBASE_PORT}/`)
-    .then((r) => r.json())
-    .then((j) => !!j.authEmulator?.ready)
-    .catch(() => false);
+function portOpen(port) {
+  return new Promise((resolve) => {
+    const sock = net.connect(port, '127.0.0.1');
+    sock.once('connect', () => (sock.destroy(), resolve(true)));
+    sock.once('error', () => resolve(false));
+  });
 }
 
-// Firebase Auth Emulator: real Firebase Auth running locally, no account or keys needed.
-async function startFirebaseEmulator() {
-  if (await firebaseReady()) {
-    log(`Firebase Auth Emulator already running on port ${FIREBASE_PORT} — reusing it`);
+// Local MongoDB with zero setup: a real mongod (downloaded once, then cached) keeping
+// its data in .mongo-data/. Skipped when backend/.env sets MONGODB_URI or when something
+// already listens on 27017 (an installed MongoDB, or another run of this script).
+async function startLocalMongo() {
+  if (customMongo) {
+    log('Using the MongoDB set in backend/.env (MONGODB_URI)');
     return null;
   }
-  if (!fs.existsSync(firebaseCli)) {
-    console.log(red('! firebase-tools is not installed. Run npm i in the project root.'));
-    process.exit(1);
+  if (await portOpen(MONGO_PORT)) {
+    log(`MongoDB already running on port ${MONGO_PORT} — reusing it`);
+    return null;
   }
-  log('Starting Firebase Auth Emulator…');
-  const args = [firebaseCli, 'emulators:start', '--only', 'auth', '--project', FIREBASE_PROJECT];
-  if (fs.existsSync(path.join(FIREBASE_DATA, 'firebase-export-metadata.json'))) args.push('--import', FIREBASE_DATA);
-  // Own process group, so Ctrl+C reaches us first and we can save its data before it stops.
-  const child = spawn(process.execPath, args, { cwd: ROOT, env, detached: true, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
-  prefixPipe(child.stdout, process.stdout, yellow('[firebase] '), (l) => /error|warn|⚠/i.test(l));
-  prefixPipe(child.stderr, process.stderr, yellow('[firebase] '));
+  if (!fs.existsSync(path.join(BACKEND, 'node_modules', 'mongodb-memory-server'))) {
+    log('Installing backend dependencies…');
+    spawnSync('npm install', { cwd: BACKEND, stdio: 'inherit', shell: true, env });
+  }
+  log('Starting local MongoDB…');
+  const child = spawn(process.execPath, ['src/scripts/localMongo.js'], { cwd: BACKEND, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  // The download reports progress constantly; show it every 10%.
+  let shownTenth = -1;
+  const mongoLine = (l) => {
+    const pct = /Downloading MongoDB.*?([\d.]+)%/.exec(l);
+    if (!pct) return !/^\[mongo\] Local MongoDB ready/.test(l);
+    const tenth = Math.floor(Number(pct[1]) / 10);
+    if (tenth === shownTenth) return false;
+    shownTenth = tenth;
+    return true;
+  };
+  prefixPipe(child.stdout, process.stdout, yellow('[mongo] '), mongoLine);
+  prefixPipe(child.stderr, process.stderr, yellow('[mongo] '));
   const started = Date.now();
-  while (Date.now() - started < 90000) {
-    if (await firebaseReady()) {
-      log(`Firebase Auth Emulator ready ${dim('(accounts & reset emails: http://127.0.0.1:4040/auth)')}`);
+  // The first run downloads MongoDB, which can take a few minutes on a slow connection.
+  while (Date.now() - started < 15 * 60 * 1000) {
+    if (await portOpen(MONGO_PORT)) {
+      log(`MongoDB ready on port ${MONGO_PORT} ${dim('(data in .mongo-data/)')}`);
       return child;
     }
     if (child.exitCode !== null) break;
     await sleep(1000);
   }
-  console.log(red('! Firebase Auth Emulator did not start. See the [firebase] lines above.'));
+  console.log(red('! MongoDB did not start. See the [mongo] lines above, or set MONGODB_URI in backend/.env.'));
   process.exit(1);
 }
 
-// Saves emulator accounts to .firebase-emulator so they survive restarts.
-function saveFirebaseData() {
-  const args = [firebaseCli, 'emulators:export', FIREBASE_DATA, '--force', '--project', FIREBASE_PROJECT];
-  const r = spawnSync(process.execPath, args, { cwd: ROOT, env, encoding: 'utf8', timeout: 30000 });
-  if (r.status === 0) log('Saved Firebase emulator accounts');
-  else console.log(yellow('! Could not save Firebase emulator accounts.'));
-}
-
+// Stops a helper process and anything it started (mongod).
 function killTree(child) {
   if (!child || child.exitCode !== null) return;
   if (isWin) spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
-  else process.kill(-child.pid, 'SIGINT');
+  else child.kill('SIGINT');
 }
 
-async function startBackend(extraEnv) {
+async function startBackend() {
   if (await portInUse(API_PORT)) {
     const ok = await fetch(`http://localhost:${API_PORT}/api/health`).then((r) => r.ok).catch(() => false);
     if (ok) {
@@ -213,13 +217,14 @@ async function startBackend(extraEnv) {
     spawnSync('npm install', { cwd: BACKEND, stdio: 'inherit', shell: true });
   }
   // Our own watcher instead of node --watch: only backend/src changes restart the API
-  // (database writes in backend/data must not), and the old process is fully stopped
+  // (uploads and backend/data/.jwt-secret must not), and the old process is fully stopped
   // before the new one binds the port.
   const api = { child: null, killed: false };
   const launch = () => {
     const child = spawn(process.execPath, ['src/server.js'], {
       cwd: BACKEND,
-      env: { ...env, ...extraEnv, PORT: String(API_PORT) },
+      // GOOGLE_LOCAL_TEST: the offline Google stand-in, used only while Google isn't configured.
+      env: { ...env, PORT: String(API_PORT), GOOGLE_LOCAL_TEST: env.GOOGLE_LOCAL_TEST ?? '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     prefixPipe(child.stdout, process.stdout, green('[api] '));
@@ -262,30 +267,22 @@ async function startBackend(extraEnv) {
   const devicePromise = ensureDevice();
   if (emulatorOnly) return void (await devicePromise);
 
-  const firebase = useFirebaseEmulator ? await startFirebaseEmulator() : null;
-  if (!useFirebaseEmulator) log('Using the Firebase project configured in frontend/.env');
-  const backend = await startBackend(
-    useFirebaseEmulator ? { FIREBASE_AUTH_EMULATOR_HOST: `127.0.0.1:${FIREBASE_PORT}`, FIREBASE_PROJECT_ID: FIREBASE_PROJECT } : {}
-  );
+  const mongo = await startLocalMongo();
+  const backend = await startBackend();
   const serial = await devicePromise;
 
   // Tunnel the API port to the device (emulator or USB phone) so the app can use
   // localhost — more reliable than 10.0.2.2 and unaffected by the host firewall.
   let apiUrl = `http://10.0.2.2:${API_PORT}`;
-  let firebaseHost = `10.0.2.2:${FIREBASE_PORT}`;
   if (serial && run(ADB, ['-s', serial, 'reverse', `tcp:${API_PORT}`, `tcp:${API_PORT}`]).status === 0) {
     apiUrl = `http://localhost:${API_PORT}`;
     run(ADB, ['-s', serial, 'reverse', 'tcp:8081', 'tcp:8081']);
-    if (useFirebaseEmulator && run(ADB, ['-s', serial, 'reverse', `tcp:${FIREBASE_PORT}`, `tcp:${FIREBASE_PORT}`]).status === 0) {
-      firebaseHost = `127.0.0.1:${FIREBASE_PORT}`;
-    }
   }
   log(`App will call the API at ${bold(apiUrl)}`);
-  if (useFirebaseEmulator) log(`App will use the Firebase Auth Emulator at ${bold(firebaseHost)}`);
 
   // Tunnels can be dropped (Expo's own adb setup, emulator restarts); keep re-applying them.
   if (apiUrl.includes('localhost')) {
-    const ports = [API_PORT, 8081, ...(useFirebaseEmulator ? [FIREBASE_PORT] : [])];
+    const ports = [API_PORT, 8081];
     setInterval(() => {
       const list = run(ADB, ['-s', serial, 'reverse', '--list']).stdout || '';
       for (const p of ports) if (!list.includes(`tcp:${p} tcp:${p}`)) run(ADB, ['-s', serial, 'reverse', `tcp:${p}`, `tcp:${p}`]);
@@ -301,7 +298,7 @@ async function startBackend(extraEnv) {
     ? `"${expoBin}" start ${serial ? '--android' : ''}`
     : `${isWin ? 'npx.cmd' : 'npx'} expo start ${serial ? '--android' : ''}`;
   log(`Starting Expo ${dim(`(${expoCmd})`)}\n`);
-  const expoEnv = { ...env, EXPO_PUBLIC_API_URL: apiUrl, ...(useFirebaseEmulator && { EXPO_PUBLIC_FIREBASE_EMULATOR_HOST: firebaseHost }) };
+  const expoEnv = { ...env, EXPO_PUBLIC_API_URL: apiUrl };
   const expo = spawn(expoCmd, { cwd: FRONTEND, stdio: 'inherit', shell: true, env: expoEnv });
 
   let stopped = false;
@@ -309,10 +306,7 @@ async function startBackend(extraEnv) {
     if (stopped) return;
     stopped = true;
     if (backend && !backend.killed) backend.kill();
-    if (firebase) {
-      saveFirebaseData();
-      killTree(firebase);
-    }
+    killTree(mongo);
   };
   expo.on('exit', (code) => {
     shutdown();

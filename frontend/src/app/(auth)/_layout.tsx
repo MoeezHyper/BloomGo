@@ -1,6 +1,7 @@
 import { Stack } from 'expo-router';
+import { screenTransitions } from '@/components/motion';
 import { colors } from '@/theme';
 
 export default function AuthLayout() {
-  return <Stack screenOptions={{ headerShown: false, animation: 'slide_from_right', contentStyle: { backgroundColor: colors.bg } }} />;
+  return <Stack screenOptions={{ headerShown: false, ...screenTransitions.push, contentStyle: { backgroundColor: colors.bg } }} />;
 }

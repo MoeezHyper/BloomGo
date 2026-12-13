@@ -1,5 +1,5 @@
 const express = require('express');
-const db = require('../db');
+const crypto = require('crypto');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { publicUser, pick, trimStr } = require('../utils');
 const { cityById } = require('../data/cities');
@@ -12,9 +12,18 @@ const SIZES = ['small', 'medium', 'large'];
 const SUN = ['full', 'partial', 'shade'];
 const EXPERIENCE = ['beginner', 'intermediate', 'expert'];
 const WATER = ['easy', 'limited'];
+const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
-router.patch('/', (req, res) => {
+// Keeps only the text items of a list, trimmed, without blanks or repeats.
+const strList = (v, max, len) =>
+  Array.isArray(v) ? [...new Set(v.filter((s) => typeof s === 'string').map((s) => trimStr(s, len)).filter(Boolean))].slice(0, max) : [];
+const notText = (v) => v !== undefined && typeof v !== 'string';
+
+router.patch('/', async (req, res) => {
   const u = req.user;
+  if (['name', 'phone', 'city', 'avatarColor'].some((k) => notText(req.body[k]))) {
+    return res.status(400).json({ error: 'Please check your details and try again.' });
+  }
   if (req.body.name !== undefined) {
     const name = trimStr(req.body.name, 80);
     if (name.length < 2) return res.status(400).json({ error: 'Please enter your full name.' });
@@ -26,7 +35,7 @@ router.patch('/', (req, res) => {
     u.city = req.body.city;
   }
   if (req.body.avatarColor !== undefined) u.avatarColor = trimStr(req.body.avatarColor, 10);
-  db.save();
+  await u.save();
   res.json({ user: publicUser(u) });
 });
 
@@ -44,20 +53,22 @@ function cleanAddress(body) {
   return { address: a };
 }
 
-router.get('/addresses', (req, res) => res.json({ addresses: req.user.addresses }));
+const addressesOf = (u) => publicUser(u).addresses;
 
-router.post('/addresses', (req, res) => {
+router.get('/addresses', (req, res) => res.json({ addresses: addressesOf(req.user) }));
+
+router.post('/addresses', async (req, res) => {
   const { error, address } = cleanAddress(req.body);
   if (error) return res.status(400).json({ error });
   const list = req.user.addresses;
   const makeDefault = !!req.body.isDefault || list.length === 0;
   if (makeDefault) list.forEach((a) => (a.isDefault = false));
-  list.push({ id: db.newId(), ...address, isDefault: makeDefault });
-  db.save();
-  res.status(201).json({ addresses: list });
+  list.push({ id: crypto.randomUUID(), ...address, isDefault: makeDefault });
+  await req.user.save();
+  res.status(201).json({ addresses: addressesOf(req.user) });
 });
 
-router.put('/addresses/:id', (req, res) => {
+router.put('/addresses/:id', async (req, res) => {
   const list = req.user.addresses;
   const existing = list.find((a) => a.id === req.params.id);
   if (!existing) return res.status(404).json({ error: 'Address not found.' });
@@ -65,21 +76,21 @@ router.put('/addresses/:id', (req, res) => {
   if (error) return res.status(400).json({ error });
   Object.assign(existing, address);
   if (req.body.isDefault) list.forEach((a) => (a.isDefault = a.id === existing.id));
-  db.save();
-  res.json({ addresses: list });
+  await req.user.save();
+  res.json({ addresses: addressesOf(req.user) });
 });
 
-router.delete('/addresses/:id', (req, res) => {
+router.delete('/addresses/:id', async (req, res) => {
   const u = req.user;
   const removed = u.addresses.find((a) => a.id === req.params.id);
   u.addresses = u.addresses.filter((a) => a.id !== req.params.id);
   if (removed?.isDefault && u.addresses[0]) u.addresses[0].isDefault = true;
-  db.save();
-  res.json({ addresses: u.addresses });
+  await u.save();
+  res.json({ addresses: addressesOf(u) });
 });
 
 // ---- Garden profile (customers) ----
-router.put('/garden', requireRole('customer'), (req, res) => {
+router.put('/garden', requireRole('customer'), async (req, res) => {
   const g = pick(req.body, ['spaceType', 'size', 'sunlight', 'waterAccess', 'experience', 'hasPets', 'preferredColors', 'goals', 'city']);
   if (!SPACE_TYPES.includes(g.spaceType)) return res.status(400).json({ error: 'Choose where you garden.' });
   if (!SIZES.includes(g.size)) return res.status(400).json({ error: 'Choose your space size.' });
@@ -90,27 +101,27 @@ router.put('/garden', requireRole('customer'), (req, res) => {
   req.user.garden = {
     ...g,
     hasPets: !!g.hasPets,
-    preferredColors: Array.isArray(g.preferredColors) ? g.preferredColors.slice(0, 8) : [],
-    goals: Array.isArray(g.goals) ? g.goals.slice(0, 6) : [],
-    updatedAt: new Date().toISOString(),
+    preferredColors: strList(g.preferredColors, 8, 30),
+    goals: strList(g.goals, 6, 40),
+    updatedAt: new Date(),
   };
-  db.save();
+  await req.user.save();
   res.json({ user: publicUser(req.user) });
 });
 
 // ---- Professional profile (gardeners & decorators) ----
-router.put('/professional', requireRole('gardener', 'decorator'), (req, res) => {
+router.put('/professional', requireRole('gardener', 'decorator'), async (req, res) => {
   const p = pick(req.body, ['skills', 'experienceYears', 'serviceAreas', 'availableDays', 'hours', 'bio', 'rate']);
   req.user.professional = {
-    skills: Array.isArray(p.skills) ? p.skills.map((s) => trimStr(s, 40)).filter(Boolean).slice(0, 12) : [],
+    skills: strList(p.skills, 12, 40),
     experienceYears: Math.max(0, Math.min(60, Number(p.experienceYears) || 0)),
-    serviceAreas: Array.isArray(p.serviceAreas) ? p.serviceAreas.filter((c) => cityById(c)) : [],
-    availableDays: Array.isArray(p.availableDays) ? p.availableDays.slice(0, 7) : [],
+    serviceAreas: strList(p.serviceAreas, 30, 40).filter((c) => cityById(c)),
+    availableDays: DAYS.filter((d) => Array.isArray(p.availableDays) && p.availableDays.includes(d)),
     hours: trimStr(p.hours, 40),
     bio: trimStr(p.bio, 400),
     rate: Math.max(0, Number(p.rate) || 0),
   };
-  db.save();
+  await req.user.save();
   res.json({ user: publicUser(req.user) });
 });
 

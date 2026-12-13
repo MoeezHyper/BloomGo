@@ -1,17 +1,19 @@
 import { Ionicons } from '@expo/vector-icons';
-import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { ComponentRef, useEffect, useRef, useState } from 'react';
-import { Animated, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, TextInput, View } from 'react-native';
+import { FadeInDown, useAnimatedStyle, useSharedValue, withDelay, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Chip, FadeIn, IconButton, T, Tap } from '@/components/ui';
+import { Animated, EASE_OUT, presets, Rise, useReducedMotion } from '@/components/motion';
+import { Chip, IconButton, Img, T, Tap } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useKeyboardVisible } from '@/hooks/useKeyboardVisible';
-import { api, imageUrl } from '@/lib/api';
-import { colors, fonts, radius, space, TAB_BAR_SPACE } from '@/theme';
+import { api } from '@/lib/api';
+import { prefetch } from '@/lib/cache';
+import { colors, fonts, motion, radius, space, TAB_BAR_SPACE } from '@/theme';
 
 type FlowerRef = { slug: string; name: string; localName: string; image: string };
-type Msg = { id: string; from: 'bot' | 'user'; text: string; flowers?: FlowerRef[] };
+type Msg = { id: string; from: 'bot' | 'user'; text: string; flowers?: FlowerRef[]; error?: boolean };
 type ChatReply = { reply: string; suggestions?: string[]; flowers?: FlowerRef[]; context?: { flowerSlug?: string } };
 
 const STARTERS = [
@@ -21,31 +23,40 @@ const STARTERS = [
   { icon: 'paw-outline' as const, text: 'Which flowers are safe for pets?' },
 ];
 
-function TypingDots() {
-  const dots = [useRef(new Animated.Value(0)).current, useRef(new Animated.Value(0)).current, useRef(new Animated.Value(0)).current];
+// One bouncing dot of the typing indicator (UI-thread loop; static when reduce-motion is on).
+function Dot({ i }: { i: number }) {
+  const reduced = useReducedMotion();
+  const v = useSharedValue(0);
   useEffect(() => {
-    const anims = dots.map((d, i) =>
-      Animated.loop(
-        Animated.sequence([
-          Animated.delay(i * 150),
-          Animated.timing(d, { toValue: 1, duration: 300, useNativeDriver: true }),
-          Animated.timing(d, { toValue: 0, duration: 300, useNativeDriver: true }),
-          Animated.delay((2 - i) * 150),
-        ])
-      )
+    if (reduced) return;
+    v.value = withDelay(
+      i * 140,
+      withRepeat(withSequence(withTiming(1, { duration: 300, easing: EASE_OUT }), withTiming(0, { duration: 300 }), withTiming(0, { duration: 220 })), -1, false)
     );
-    anims.forEach((a) => a.start());
-    return () => anims.forEach((a) => a.stop());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [reduced]);
+  const style = useAnimatedStyle(() => ({ opacity: reduced ? 0.7 : 0.35 + 0.65 * v.value, transform: [{ translateY: -4 * v.value }] }));
+  return <Animated.View style={[styles.dot, style]} />;
+}
+
+function TypingDots() {
   return (
-    <View style={[styles.bot, { flexDirection: 'row', gap: 5, paddingVertical: 16, alignSelf: 'flex-start' }]}>
-      {dots.map((d, i) => (
-        <Animated.View key={i} style={[styles.dot, { opacity: d.interpolate({ inputRange: [0, 1], outputRange: [0.3, 1] }), transform: [{ translateY: d.interpolate({ inputRange: [0, 1], outputRange: [0, -4] }) }] }]} />
-      ))}
-    </View>
+    <Animated.View
+      entering={presets.enter}
+      exiting={presets.exit}
+      style={[styles.bot, styles.typing]}
+      accessibilityLabel="Flora is typing"
+      accessibilityLiveRegion="polite"
+    >
+      <Dot i={0} />
+      <Dot i={1} />
+      <Dot i={2} />
+    </Animated.View>
   );
 }
+
+// New chat bubbles fade in and lift into place (once, when they are added).
+const bubbleIn = FadeInDown.duration(motion.slow).easing(EASE_OUT);
 
 export default function AssistantScreen() {
   const insets = useSafeAreaInsets();
@@ -53,6 +64,7 @@ export default function AssistantScreen() {
   const { user } = useAuth();
   const params = useLocalSearchParams<{ flower?: string; ask?: string; t?: string }>();
   const keyboard = useKeyboardVisible();
+  const reduced = useReducedMotion();
   const [messages, setMessages] = useState<Msg[]>([]);
   const [suggestions, setSuggestions] = useState<string[]>([]);
   const [context, setContext] = useState<{ flowerSlug?: string }>({});
@@ -74,7 +86,7 @@ export default function AssistantScreen() {
       setSuggestions(r.suggestions ?? []);
       setContext(r.context ?? {});
     } catch (e: any) {
-      setMessages((m) => [...m, { id: `e${Date.now()}`, from: 'bot', text: `⚠️ ${e.message}` }]);
+      setMessages((m) => [...m, { id: `e${Date.now()}`, from: 'bot', text: e.message || 'Something went wrong. Please try again.', error: true }]);
     } finally {
       setBusy(false);
     }
@@ -92,6 +104,7 @@ export default function AssistantScreen() {
 
   const flowerRoute = (slug: string) => router.push(`/flower/${slug}`);
   const bottomPad = keyboard ? 10 : TAB_BAR_SPACE - 18 + insets.bottom;
+  const canSend = !!input.trim() && !busy;
 
   return (
     <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.bg }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
@@ -108,6 +121,7 @@ export default function AssistantScreen() {
           <IconButton
             icon="refresh"
             size={40}
+            accessibilityLabel="Start a new chat"
             onPress={() => {
               setMessages([]);
               setSuggestions([]);
@@ -119,7 +133,7 @@ export default function AssistantScreen() {
 
       <ScrollView ref={scroll} style={{ flex: 1 }} contentContainerStyle={{ padding: space.gutter, paddingBottom: 16, gap: 12, flexGrow: 1 }} keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false}>
         {messages.length === 0 && (
-          <FadeIn style={{ flex: 1, justifyContent: 'center', paddingVertical: 20 }}>
+          <Rise style={{ flex: 1, justifyContent: 'center', paddingVertical: 20 }}>
             <View style={styles.introIcon}>
               <Ionicons name="chatbubbles-outline" size={30} color={colors.forest} />
             </View>
@@ -131,67 +145,95 @@ export default function AssistantScreen() {
             </T>
             <View style={{ gap: 10, marginTop: 26 }}>
               {STARTERS.map((s, i) => (
-                <FadeIn key={s.text} delay={150 + i * 60}>
-                  <Tap onPress={() => send(s.text)} style={styles.starter} scaleTo={0.98}>
+                <Rise key={s.text} index={i} delay={150}>
+                  <Tap onPress={() => send(s.text)} style={styles.starter} scaleTo={0.98} accessibilityRole="button">
                     <View style={styles.starterIcon}>
                       <Ionicons name={s.icon} size={17} color={colors.forest} />
                     </View>
-                    <T variant="bodyStrong" style={{ flex: 1, fontSize: 14 }}>{s.text}</T>
-                    <Ionicons name="arrow-forward" size={16} color={colors.faint} />
+                    <T variant="bodyStrong" style={{ flex: 1, fontSize: 14.5 }}>{s.text}</T>
+                    <Ionicons name="arrow-forward" size={16} color={colors.muted} />
                   </Tap>
-                </FadeIn>
+                </Rise>
               ))}
             </View>
-          </FadeIn>
+          </Rise>
         )}
 
         {messages.map((m) => (
-          <FadeIn key={m.id} distance={8} style={{ alignItems: m.from === 'user' ? 'flex-end' : 'flex-start' }}>
-            <View style={m.from === 'user' ? styles.user : styles.bot}>
-              <T style={{ fontFamily: fonts.regular, fontSize: 15, lineHeight: 22 }} color={m.from === 'user' ? colors.white : colors.ink}>
+          <Animated.View key={m.id} entering={reduced ? undefined : bubbleIn} style={{ alignItems: m.from === 'user' ? 'flex-end' : 'flex-start' }}>
+            <View style={m.from === 'user' ? styles.user : m.error ? [styles.bot, styles.errorBubble] : styles.bot}>
+              {m.error && (
+                <View style={styles.errorHead}>
+                  <Ionicons name="alert-circle" size={15} color={colors.danger} />
+                  <T variant="label" color={colors.danger} style={{ fontFamily: fonts.semibold }}>Couldn’t get an answer</T>
+                </View>
+              )}
+              <T style={styles.msgText} color={m.from === 'user' ? colors.white : colors.ink}>
                 {m.text}
               </T>
             </View>
             {m.flowers && m.flowers.length > 0 && (
               <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 8, alignSelf: 'stretch' }} contentContainerStyle={{ gap: 8 }}>
-                {m.flowers.map((f) => (
-                  <Tap key={f.slug} onPress={() => flowerRoute(f.slug)} style={styles.flowerChip} scaleTo={0.95}>
-                    <Image source={{ uri: imageUrl(f.image) }} style={styles.flowerThumb} contentFit="cover" />
-                    <View>
-                      <T style={{ fontFamily: fonts.semibold, fontSize: 13 }} color={colors.ink}>{f.name}</T>
-                      <T variant="caption" style={{ fontSize: 11 }}>View care guide</T>
-                    </View>
-                  </Tap>
+                {m.flowers.map((f, i) => (
+                  <Rise key={f.slug} index={i} delay={120}>
+                    <Tap
+                      onPressIn={() => prefetch(`/flowers/${f.slug}`)}
+                      onPress={() => flowerRoute(f.slug)}
+                      style={styles.flowerChip}
+                      scaleTo={0.95}
+                      accessibilityRole="button"
+                      accessibilityLabel={`${f.name}, view care guide`}
+                    >
+                      <Img src={f.image} style={styles.flowerThumb} />
+                      <View>
+                        <T style={{ fontFamily: fonts.semibold, fontSize: 14 }} color={colors.ink}>{f.name}</T>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 3, marginTop: 1 }}>
+                          <T variant="caption" style={{ fontSize: 12.5, color: colors.forestSoft, fontFamily: fonts.medium }}>View care guide</T>
+                          <Ionicons name="chevron-forward" size={12} color={colors.forestSoft} />
+                        </View>
+                      </View>
+                    </Tap>
+                  </Rise>
                 ))}
               </ScrollView>
             )}
-          </FadeIn>
+          </Animated.View>
         ))}
         {busy && <TypingDots />}
       </ScrollView>
 
       <View style={{ paddingBottom: bottomPad }}>
         {suggestions.length > 0 && !busy && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.gutter, gap: 8, paddingBottom: 10 }} keyboardShouldPersistTaps="handled">
+          <Animated.ScrollView entering={presets.enter} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.gutter, gap: 8, paddingBottom: 10 }} keyboardShouldPersistTaps="handled">
             {suggestions.map((s) => (
               <Chip key={s} label={s} onPress={() => send(s)} style={{ backgroundColor: colors.sageSoft, borderColor: colors.sage }} />
             ))}
-          </ScrollView>
+          </Animated.ScrollView>
         )}
         <View style={styles.inputBar}>
           <TextInput
             value={input}
             onChangeText={setInput}
             placeholder="Ask about any plant…"
-            placeholderTextColor={colors.faint}
+            placeholderTextColor={colors.placeholder}
             style={styles.input}
             onSubmitEditing={() => send(input)}
             returnKeyType="send"
             multiline
             blurOnSubmit
+            accessibilityLabel="Message Flora"
           />
-          <Tap onPress={() => send(input)} disabled={!input.trim() || busy} style={[styles.send, (!input.trim() || busy) && { opacity: 0.4 }]} scaleTo={0.88}>
-            <Ionicons name="arrow-up" size={20} color={colors.white} />
+          {/* Disabled = quiet tile + faint icon (no see-through fade). */}
+          <Tap
+            onPress={() => send(input)}
+            disabled={!canSend}
+            style={[styles.send, !canSend && styles.sendOff]}
+            scaleTo={0.88}
+            accessibilityRole="button"
+            accessibilityLabel="Send"
+            accessibilityState={{ disabled: !canSend }}
+          >
+            <Ionicons name="arrow-up" size={20} color={canSend ? colors.white : colors.faint} />
           </Tap>
         </View>
       </View>
@@ -208,10 +250,15 @@ const styles = StyleSheet.create({
   starterIcon: { width: 34, height: 34, borderRadius: 10, backgroundColor: colors.sageSoft, alignItems: 'center', justifyContent: 'center' },
   bot: { maxWidth: '88%', backgroundColor: colors.surface, borderRadius: 20, borderTopLeftRadius: 6, paddingHorizontal: 16, paddingVertical: 12, borderWidth: 1, borderColor: colors.line },
   user: { maxWidth: '80%', backgroundColor: colors.forest, borderRadius: 20, borderTopRightRadius: 6, paddingHorizontal: 16, paddingVertical: 12 },
-  dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: colors.forestSoft },
+  dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: colors.forestSoft },
+  typing: { flexDirection: 'row', gap: 6, paddingVertical: 17, alignSelf: 'flex-start' },
+  msgText: { fontFamily: fonts.regular, fontSize: 15.5, lineHeight: 23 },
+  errorBubble: { backgroundColor: colors.dangerSoft, borderColor: colors.dangerSoft },
+  errorHead: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 4 },
+  sendOff: { backgroundColor: colors.surfaceAlt, borderWidth: 1, borderColor: colors.line },
   flowerChip: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 6, paddingRight: 14, borderRadius: 16, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
   flowerThumb: { width: 44, height: 44, borderRadius: 12, backgroundColor: colors.surfaceAlt },
-  inputBar: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, marginHorizontal: space.gutter, padding: 6, paddingLeft: 18, borderRadius: 28, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
-  input: { flex: 1, fontFamily: fonts.regular, fontSize: 15, color: colors.ink, maxHeight: 110, paddingVertical: 11 },
+  inputBar: { flexDirection: 'row', alignItems: 'flex-end', gap: 10, marginHorizontal: space.gutter, padding: 6, paddingLeft: 18, borderRadius: 28, backgroundColor: colors.surface, borderWidth: 1.2, borderColor: colors.lineStrong },
+  input: { flex: 1, fontFamily: fonts.regular, fontSize: 16, color: colors.ink, maxHeight: 110, paddingVertical: 11 },
   send: { width: 44, height: 44, borderRadius: 22, backgroundColor: colors.forest, alignItems: 'center', justifyContent: 'center' },
 });

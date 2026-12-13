@@ -1,35 +1,39 @@
-// First Google sign-in: Firebase knows the person, the app still needs their role and city.
-import { Ionicons } from '@expo/vector-icons';
+// First Google sign-in: Google has confirmed who the person is; the app still needs their role and city.
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { ComponentRef, useEffect, useRef, useState } from 'react';
+import { BackHandler, Keyboard, StyleSheet, TextInput, View } from 'react-native';
 import { AuthShell } from '@/components/AuthShell';
+import { FormError } from '@/components/auth/parts';
+import { RolePicker, SIGN_UP_ROLES } from '@/components/auth/RoleCard';
 import { CityField } from '@/components/pickers';
-import { Button, Input, T, Tap } from '@/components/ui';
+import { Button, Input, T } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
-import { ROLE_META } from '@/lib/constants';
 import { goHomeAfterSignUp } from '@/lib/navigation';
 import type { Role } from '@/lib/types';
-import { colors, radius } from '@/theme';
-
-const ROLES: Role[] = ['customer', 'gardener', 'decorator'];
+import { space } from '@/theme';
 
 export default function CompleteProfile() {
   const router = useRouter();
   const toast = useToast();
   const { completeProfile, signOut } = useAuth();
-  const params = useLocalSearchParams<{ email?: string; name?: string }>();
-  const [role, setRole] = useState<Role>('customer');
+  const params = useLocalSearchParams<{ email?: string; name?: string; role?: string }>();
+  const phoneRef = useRef<ComponentRef<typeof TextInput>>(null);
+  const [role, setRole] = useState<Role>(
+    SIGN_UP_ROLES.includes(params.role as Role) ? (params.role as Role) : 'customer'
+  );
   const [name, setName] = useState(params.name ?? '');
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('islamabad');
+  const [nameError, setNameError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   async function submit() {
-    if (name.trim().length < 2) return setError('Please enter your full name.');
+    if (name.trim().length < 2) return setNameError('Please enter your full name.');
+    setNameError(null);
     setError(null);
+    Keyboard.dismiss();
     setSaving(true);
     try {
       const user = await completeProfile({ name: name.trim(), phone, role, city });
@@ -48,43 +52,63 @@ export default function CompleteProfile() {
     router.canGoBack() ? router.back() : router.replace('/welcome');
   }
 
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      cancel();
+      return true;
+    });
+    return () => sub.remove();
+  }, []);
+
   return (
-    <AuthShell eyebrow="Almost there" title={'Finish setting up\nyour account.'} subtitle={`Signed in with Google as ${params.email ?? ''}. How will you use the app?`} onBack={cancel}>
-      <View style={{ gap: 12 }}>
-        {ROLES.map((r) => {
-          const m = ROLE_META[r];
-          const active = r === role;
-          return (
-            <Tap key={r} onPress={() => setRole(r)} style={[styles.role, active && styles.roleActive]} scaleTo={0.98}>
-              <View style={[styles.roleIcon, { backgroundColor: active ? colors.forest : m.tint }]}>
-                <Ionicons name={m.icon} size={22} color={active ? colors.white : colors.forest} />
-              </View>
-              <View style={{ flex: 1 }}>
-                <T variant="subheading">{m.label}</T>
-                <T variant="caption">{m.blurb}</T>
-              </View>
-              <View style={[styles.radio, active && styles.radioOn]}>{active && <View style={styles.radioDot} />}</View>
-            </Tap>
-          );
-        })}
-      </View>
-      <View style={{ gap: 16, marginTop: 22 }}>
-        <Input label="Full name" icon="person-outline" placeholder="e.g. Sara Ahmed" value={name} onChangeText={setName} autoComplete="name" />
-        <Input label="Phone (optional)" icon="call-outline" placeholder="+92 300 0000000" value={phone} onChangeText={setPhone} keyboardType="phone-pad" />
+    <AuthShell
+      title="Finish setting up."
+      subtitle={`Signed in with Google as ${params.email ?? ''}. A few details and you’re in.`}
+      onBack={cancel}
+    >
+      <T variant="label" style={styles.sectionLabel}>I’m joining as</T>
+      <RolePicker value={role} onChange={setRole} />
+
+      <View style={{ gap: space.xl, marginTop: space.xxxl }}>
+        <Input
+          label="Full name"
+          icon="person-outline"
+          placeholder="e.g. Sara Ahmed"
+          value={name}
+          onChangeText={(v) => {
+            setName(v);
+            if (nameError) setNameError(null);
+          }}
+          error={nameError}
+          autoCapitalize="words"
+          autoComplete="name"
+          textContentType="name"
+          returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => phoneRef.current?.focus()}
+        />
+        <Input
+          ref={phoneRef}
+          label="Phone (optional)"
+          icon="call-outline"
+          placeholder="+92 300 0000000"
+          value={phone}
+          onChangeText={setPhone}
+          keyboardType="phone-pad"
+          autoComplete="tel"
+          textContentType="telephoneNumber"
+          returnKeyType="done"
+        />
         <CityField value={city} onChange={setCity} />
       </View>
-      {error && <T variant="caption" color={colors.danger} style={{ marginTop: 12 }}>{error}</T>}
-      <Button title="Create my account" onPress={submit} loading={saving} style={{ marginTop: 24, borderRadius: 999 }} />
-      <Button title="Cancel" kind="ghost" onPress={cancel} style={{ marginTop: 6 }} />
+
+      <FormError message={error} style={{ marginTop: space.xl }} />
+      <Button title="Create my account" onPress={submit} loading={saving} style={{ marginTop: space.xxxl }} />
+      <Button title="Cancel" kind="ghost" onPress={cancel} style={{ marginTop: space.sm }} />
     </AuthShell>
   );
 }
 
 const styles = StyleSheet.create({
-  role: { flexDirection: 'row', alignItems: 'center', gap: 14, padding: 16, borderRadius: radius.lg, borderWidth: 1.2, borderColor: colors.line, backgroundColor: colors.surface },
-  roleActive: { borderColor: colors.forest, backgroundColor: '#F7FAF5' },
-  roleIcon: { width: 48, height: 48, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
-  radio: { width: 22, height: 22, borderRadius: 11, borderWidth: 1.5, borderColor: colors.faint, alignItems: 'center', justifyContent: 'center' },
-  radioOn: { borderColor: colors.forest },
-  radioDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: colors.forest },
+  sectionLabel: { marginBottom: space.md },
 });

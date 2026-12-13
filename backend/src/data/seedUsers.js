@@ -1,15 +1,12 @@
+// Demo accounts created when the database is empty (see data/seed/index.js).
 const crypto = require('crypto');
+const { hashPassword } = require('../services/tokens');
 
 const AVATAR_COLORS = ['#F8DCD6', '#DDE8DA', '#F3E6C8', '#E4DDF0', '#D8E7EE'];
 
-// Sign-in passwords for the seeded accounts. They live in Firebase Auth, not in
-// the app database; the sync step creates them on first start.
-const DEMO_PASSWORDS = {};
-
 function makeUser(fields, password) {
-  DEMO_PASSWORDS[fields.email.toLowerCase()] = password;
   return {
-    id: crypto.randomUUID(),
+    password,
     phone: '',
     city: 'islamabad',
     status: 'active',
@@ -18,13 +15,14 @@ function makeUser(fields, password) {
     garden: null,
     professional: null,
     favorites: [],
-    createdAt: new Date(Date.now() - Math.floor(Math.random() * 40) * 86400000).toISOString(),
+    createdAt: new Date(Date.now() - Math.floor(Math.random() * 40) * 86400000),
     ...fields,
     email: fields.email.toLowerCase(),
   };
 }
 
-function buildSeed() {
+// Plain user documents with bcrypt password hashes, ready to insert.
+async function buildSeedUsers() {
   const users = [
     makeUser({ name: 'System Admin', email: 'admin@shgds.app', role: 'admin', city: 'islamabad' }, 'Admin1'),
     makeUser(
@@ -103,7 +101,13 @@ function buildSeed() {
     makeUser({ name: 'Bilal Hussain', email: 'bilal@demo.com', role: 'gardener', city: 'islamabad' }, 'Demo12'),
     makeUser({ name: 'Zara Sheikh', email: 'zara@demo.com', role: 'decorator', city: 'islamabad', status: 'suspended' }, 'Demo12'),
   ];
-  return { users };
+  return Promise.all(
+    users.map(async ({ password, ...u }) => ({
+      ...u,
+      ...(u.garden && { garden: { ...u.garden, updatedAt: u.createdAt } }),
+      passwordHash: await hashPassword(password),
+    }))
+  );
 }
 
-module.exports = { buildSeed, AVATAR_COLORS, DEMO_PASSWORDS };
+module.exports = { buildSeedUsers, AVATAR_COLORS };

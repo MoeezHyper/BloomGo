@@ -1,10 +1,10 @@
 // Core building blocks shared across every screen.
 import { Ionicons } from '@expo/vector-icons';
-import * as Haptics from 'expo-haptics';
-import { ReactNode, useEffect, useRef, useState } from 'react';
+import { Image, type ImageProps } from 'expo-image';
+import { ComponentRef, ReactNode, Ref, useState } from 'react';
 import {
   ActivityIndicator,
-  Animated,
+  Platform,
   Pressable,
   PressableProps,
   StyleProp,
@@ -17,55 +17,48 @@ import {
   View,
   ViewStyle,
 } from 'react-native';
+import { imageUrl } from '@/lib/api';
 import { colors, fonts, radius, softShadow } from '@/theme';
+import { Fade, PressableScale, Rise, SkeletonList, type SkeletonVariant } from './motion';
 
 type IconName = keyof typeof Ionicons.glyphMap;
 
 // ---------- Typography ----------
 type Variant = 'display' | 'title' | 'heading' | 'subheading' | 'body' | 'bodyStrong' | 'caption' | 'eyebrow' | 'label';
 
+// Sizes: body 15.5/23, caption 13/19 (never below 12 anywhere), eyebrow 12 caps.
+// Colours: ink (15:1) for headings/values, text (9.5:1) for body, muted (5.6:1) for secondary.
+// `faint` is NOT a text colour (placeholders/disabled only).
 const variantStyle: Record<Variant, TextStyle> = {
   display: { fontFamily: fonts.serif, fontSize: 38, lineHeight: 44, color: colors.ink, letterSpacing: -0.5 },
   title: { fontFamily: fonts.serif, fontSize: 30, lineHeight: 36, color: colors.ink, letterSpacing: -0.3 },
   heading: { fontFamily: fonts.serif, fontSize: 23, lineHeight: 29, color: colors.ink },
   subheading: { fontFamily: fonts.semibold, fontSize: 16, lineHeight: 22, color: colors.ink },
-  body: { fontFamily: fonts.regular, fontSize: 15, lineHeight: 23, color: colors.text },
-  bodyStrong: { fontFamily: fonts.medium, fontSize: 15, lineHeight: 22, color: colors.ink },
-  caption: { fontFamily: fonts.regular, fontSize: 13, lineHeight: 18, color: colors.muted },
-  eyebrow: { fontFamily: fonts.semibold, fontSize: 11, lineHeight: 14, color: colors.forestSoft, letterSpacing: 2.2, textTransform: 'uppercase' },
-  label: { fontFamily: fonts.medium, fontSize: 13, lineHeight: 18, color: colors.text },
+  body: { fontFamily: fonts.regular, fontSize: 15.5, lineHeight: 23, color: colors.text },
+  bodyStrong: { fontFamily: fonts.medium, fontSize: 15.5, lineHeight: 22, color: colors.ink },
+  caption: { fontFamily: fonts.regular, fontSize: 13, lineHeight: 19, color: colors.muted },
+  eyebrow: { fontFamily: fonts.semibold, fontSize: 12, lineHeight: 16, color: colors.forestSoft, letterSpacing: 1.6, textTransform: 'uppercase' },
+  label: { fontFamily: fonts.medium, fontSize: 14, lineHeight: 20, color: colors.text },
 };
+
+// Exported so non-T text (AnimatedNumber, TextInput, custom Text) can match the scale.
+export const typeStyles = variantStyle;
+
+// Tightens vertical centring of single-line labels inside fixed-height controls on Android.
+const crisp: TextStyle = Platform.OS === 'android' ? { includeFontPadding: false, textAlignVertical: 'center' } : {};
 
 export function T({ variant = 'body', style, color, center, ...rest }: TextProps & { variant?: Variant; color?: string; center?: boolean }) {
   return <Text {...rest} style={[variantStyle[variant], color && { color }, center && { textAlign: 'center' }, style]} />;
 }
 
 // ---------- Pressable with scale feedback ----------
-const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
-
-export function Tap({ children, style, onPress, haptic = true, scaleTo = 0.97, disabled, ...rest }: Omit<PressableProps, 'style'> & { style?: StyleProp<ViewStyle>; haptic?: boolean; scaleTo?: number; children: ReactNode }) {
-  const scale = useRef(new Animated.Value(1)).current;
-  const to = (v: number) => Animated.spring(scale, { toValue: v, useNativeDriver: true, speed: 40, bounciness: 4 }).start();
-  return (
-    <AnimatedPressable
-      {...rest}
-      disabled={disabled}
-      onPressIn={() => to(scaleTo)}
-      onPressOut={() => to(1)}
-      onPress={(e) => {
-        if (haptic) Haptics.selectionAsync().catch(() => {});
-        onPress?.(e);
-      }}
-      style={[style, { transform: [{ scale }] }]}
-    >
-      {children}
-    </AnimatedPressable>
-  );
-}
+// Props: PressableProps + style, haptic (default true), scaleTo (default 0.97). See motion.tsx.
+export const Tap = PressableScale;
 
 // ---------- Button ----------
 type ButtonKind = 'primary' | 'secondary' | 'outline' | 'ghost' | 'light' | 'outlineLight' | 'danger';
 
+// Label contrast: primary 12.4:1, secondary 10:1, outline/ghost 11.6:1, danger 5.0:1.
 const btnColors: Record<ButtonKind, { bg: string; fg: string; border?: string }> = {
   primary: { bg: colors.forest, fg: colors.white },
   secondary: { bg: colors.sage, fg: colors.forest },
@@ -75,6 +68,13 @@ const btnColors: Record<ButtonKind, { bg: string; fg: string; border?: string }>
   outlineLight: { bg: 'rgba(255,255,255,0.08)', fg: colors.white, border: 'rgba(255,255,255,0.7)' },
   danger: { bg: colors.dangerSoft, fg: colors.danger },
 };
+// Disabled buttons use solid colours instead of fading the whole control: muted on surfaceAlt
+// (5.25:1) on light surfaces; a translucent white fill with onDarkMuted text on photos/forest.
+const onDarkKinds: ButtonKind[] = ['light', 'outlineLight'];
+const disabledColors = (kind: ButtonKind, c: { bg: string; fg: string; border?: string }) =>
+  onDarkKinds.includes(kind)
+    ? { bg: 'rgba(255,255,255,0.18)', fg: colors.onDarkMuted, border: 'rgba(255,255,255,0.4)', opacity: 1 }
+    : { bg: c.bg === 'transparent' ? 'transparent' : colors.surfaceAlt, fg: colors.muted, border: c.border ? colors.lineStrong : undefined, opacity: 1 };
 
 export function Button({
   title,
@@ -97,15 +97,18 @@ export function Button({
   small?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
-  const c = btnColors[kind];
+  const c = disabled ? disabledColors(kind, btnColors[kind]) : { ...btnColors[kind], opacity: 1 };
   return (
     <Tap
       onPress={onPress}
       disabled={disabled || loading}
+      accessibilityRole="button"
+      accessibilityLabel={title}
+      accessibilityState={{ disabled: !!(disabled || loading), busy: !!loading }}
       style={[
         styles.btn,
         small && styles.btnSmall,
-        { backgroundColor: c.bg, borderColor: c.border ?? 'transparent', borderWidth: c.border ? 1.2 : 0, opacity: disabled ? 0.5 : 1 },
+        { backgroundColor: c.bg, borderColor: c.border ?? 'transparent', borderWidth: c.border ? 1.2 : 0, opacity: c.opacity },
         style,
       ]}
     >
@@ -114,7 +117,7 @@ export function Button({
       ) : (
         <>
           {icon && <Ionicons name={icon} size={small ? 16 : 18} color={c.fg} />}
-          <Text style={[styles.btnText, small && { fontSize: 14 }, { color: c.fg }]}>{title}</Text>
+          <Text style={[styles.btnText, small && { fontSize: 14.5 }, { color: c.fg }]} numberOfLines={1}>{title}</Text>
           {iconRight && <Ionicons name={iconRight} size={small ? 15 : 17} color={c.fg} />}
         </>
       )}
@@ -131,6 +134,7 @@ export function IconButton({
   bg = colors.surface,
   style,
   bordered = true,
+  accessibilityLabel,
 }: {
   icon: IconName;
   onPress?: () => void;
@@ -139,11 +143,14 @@ export function IconButton({
   bg?: string;
   style?: StyleProp<ViewStyle>;
   bordered?: boolean;
+  accessibilityLabel?: string;
 }) {
   return (
     <Tap
       onPress={onPress}
       scaleTo={0.9}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
       style={[
         { width: size, height: size, borderRadius: size / 2, backgroundColor: bg, alignItems: 'center', justifyContent: 'center' },
         bordered && { borderWidth: 1, borderColor: colors.line },
@@ -165,8 +172,9 @@ export function Input({
   inputStyle,
   right,
   pill,
+  ref,
   ...rest
-}: TextInputProps & { label?: string; icon?: IconName; error?: string | null; secure?: boolean; right?: ReactNode; inputStyle?: StyleProp<ViewStyle>; pill?: boolean }) {
+}: TextInputProps & { label?: string; icon?: IconName; error?: string | null; secure?: boolean; right?: ReactNode; inputStyle?: StyleProp<ViewStyle>; pill?: boolean; ref?: Ref<ComponentRef<typeof TextInput>> }) {
   const [focused, setFocused] = useState(false);
   const [hidden, setHidden] = useState(!!secure);
   return (
@@ -182,9 +190,11 @@ export function Input({
           inputStyle,
         ]}
       >
-        {icon && <Ionicons name={icon} size={19} color={focused ? colors.forest : colors.faint} style={rest.multiline ? { marginTop: 2 } : undefined} />}
+        {icon && <Ionicons name={icon} size={19} color={focused ? colors.forest : colors.muted} style={rest.multiline ? { marginTop: 2 } : undefined} />}
         <TextInput
-          placeholderTextColor={colors.faint}
+          ref={ref}
+          placeholderTextColor={colors.placeholder}
+          accessibilityLabel={label}
           {...rest}
           secureTextEntry={hidden}
           onFocus={(e) => {
@@ -195,16 +205,26 @@ export function Input({
             setFocused(false);
             rest.onBlur?.(e);
           }}
-          style={[styles.inputText, rest.multiline && { textAlignVertical: 'top' }]}
+          style={[styles.inputText, rest.multiline && { textAlignVertical: 'top', alignSelf: 'stretch', minHeight: 72 }]}
         />
         {secure && (
-          <Pressable onPress={() => setHidden((h) => !h)} hitSlop={10}>
+          <Pressable
+            onPress={() => setHidden((h) => !h)}
+            hitSlop={12}
+            accessibilityRole="button"
+            accessibilityLabel={hidden ? 'Show password' : 'Hide password'}
+          >
             <Ionicons name={hidden ? 'eye-off-outline' : 'eye-outline'} size={19} color={colors.muted} />
           </Pressable>
         )}
         {right}
       </View>
-      {!!error && <T variant="caption" color={colors.danger} style={{ marginTop: 6 }}>{error}</T>}
+      {!!error && (
+        <View style={styles.inputError}>
+          <Ionicons name="alert-circle" size={14} color={colors.danger} style={{ marginTop: 2 }} />
+          <T variant="caption" color={colors.danger} style={{ flex: 1, fontFamily: fonts.medium }}>{error}</T>
+        </View>
+      )}
     </View>
   );
 }
@@ -235,13 +255,13 @@ export function Chip({
       scaleTo={0.94}
       style={[
         styles.chip,
-        { backgroundColor: active ? activeBg : colors.surface, borderColor: active ? activeBg : colors.line },
+        { backgroundColor: active ? activeBg : colors.surface, borderColor: active ? activeBg : colors.lineStrong },
         style,
       ]}
     >
       {swatch && <View style={[styles.swatch, { backgroundColor: swatch }]} />}
       {icon && <Ionicons name={icon} size={15} color={active ? activeFg : colors.text} />}
-      <Text style={[styles.chipText, { color: active ? activeFg : colors.text }]}>{label}</Text>
+      <Text style={[styles.chipText, { color: active ? activeFg : colors.text }, active && { fontFamily: fonts.semibold }]} numberOfLines={1}>{label}</Text>
     </Tap>
   );
 }
@@ -301,39 +321,59 @@ export function Avatar({ name, color = colors.blush, size = 44 }: { name: string
   );
 }
 
-// ---------- Fade-in on mount ----------
-export function FadeIn({ children, delay = 0, style, distance = 14 }: { children: ReactNode; delay?: number; style?: StyleProp<ViewStyle>; distance?: number }) {
-  const v = useRef(new Animated.Value(0)).current;
-  useEffect(() => {
-    Animated.timing(v, { toValue: 1, duration: 480, delay, useNativeDriver: true }).start();
-  }, [v, delay]);
+// ---------- Fade-in on mount (legacy name; same as motion.tsx <Rise>) ----------
+export function FadeIn({ children, delay = 0, style, distance = 12, skip }: { children: ReactNode; delay?: number; style?: StyleProp<ViewStyle>; distance?: number; skip?: boolean }) {
   return (
-    <Animated.View style={[style, { opacity: v, transform: [{ translateY: v.interpolate({ inputRange: [0, 1], outputRange: [distance, 0] }) }] }]}>
+    <Rise delay={delay} distance={distance} style={style} skip={skip}>
       {children}
-    </Animated.View>
+    </Rise>
+  );
+}
+
+// ---------- Remote image with caching defaults ----------
+// <Img src={flower.image} style={{ width: 120, height: 120, borderRadius: 16 }} />
+// src: relative API path ("/images/...", "/uploads/...") or full URL; or pass `source` as usual.
+// Defaults: cachePolicy "memory-disk", 200 ms cross-fade, contentFit "cover", recyclingKey = url.
+export function Img({ src, source, cachePolicy = 'memory-disk', transition = 200, contentFit = 'cover', ...rest }: ImageProps & { src?: string | null }) {
+  const uri = src !== undefined ? imageUrl(src) : undefined;
+  return (
+    <Image
+      {...rest}
+      source={uri ? { uri } : source}
+      recyclingKey={rest.recyclingKey ?? uri}
+      cachePolicy={cachePolicy}
+      transition={transition}
+      contentFit={contentFit}
+    />
   );
 }
 
 // ---------- States ----------
-export function Loading({ label }: { label?: string }) {
-  return (
-    <View style={{ paddingVertical: 60, alignItems: 'center', gap: 12 }}>
-      <ActivityIndicator color={colors.forest} size="large" />
-      {label && <T variant="caption">{label}</T>}
-    </View>
-  );
+// <Loading />                     3 shimmering card placeholders (default)
+// <Loading variant="grid" />      also "rows" | "detail" | "spinner"; `count` to change how many
+// <Loading label="Working…" />    spinner + message (for actions/processing, not list loads)
+export function Loading({ label, variant, count }: { label?: string; variant?: SkeletonVariant | 'spinner'; count?: number }) {
+  if (variant === 'spinner' || (label && !variant)) {
+    return (
+      <Fade delay={80} style={{ paddingVertical: 56, alignItems: 'center', gap: 14 }}>
+        <ActivityIndicator color={colors.forest} size="large" />
+        {label && <T variant="label" color={colors.muted}>{label}</T>}
+      </Fade>
+    );
+  }
+  return <SkeletonList variant={variant ?? 'cards'} count={count} style={{ paddingTop: 4 }} />;
 }
 
 export function EmptyState({ icon = 'leaf-outline', title, text, action, onAction }: { icon?: IconName; title: string; text?: string; action?: string; onAction?: () => void }) {
   return (
-    <View style={{ alignItems: 'center', paddingVertical: 40, paddingHorizontal: 24 }}>
+    <Rise style={{ alignItems: 'center', paddingVertical: 40, paddingHorizontal: 24 }}>
       <View style={{ width: 72, height: 72, borderRadius: 36, backgroundColor: colors.sageSoft, alignItems: 'center', justifyContent: 'center', marginBottom: 16 }}>
         <Ionicons name={icon} size={30} color={colors.forest} />
       </View>
       <T variant="heading" center>{title}</T>
       {text && <T variant="body" center color={colors.muted} style={{ marginTop: 6 }}>{text}</T>}
       {action && <Button title={action} onPress={onAction} small style={{ marginTop: 18 }} />}
-    </View>
+    </Rise>
   );
 }
 
@@ -356,12 +396,12 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   btnSmall: { height: 42, paddingHorizontal: 16, borderRadius: 12 },
-  btnText: { fontFamily: fonts.semibold, fontSize: 16 },
+  btnText: { fontFamily: fonts.semibold, fontSize: 16, letterSpacing: 0.1, ...crisp },
   input: {
     height: 54,
     borderRadius: radius.md,
     borderWidth: 1.2,
-    borderColor: colors.line,
+    borderColor: colors.inputBorder,
     backgroundColor: colors.surface,
     paddingHorizontal: 16,
     flexDirection: 'row',
@@ -369,7 +409,8 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   inputFocused: { borderColor: colors.forest, backgroundColor: '#FFFFFF' },
-  inputText: { flex: 1, fontFamily: fonts.regular, fontSize: 15, color: colors.ink, paddingVertical: 0 },
+  inputText: { flex: 1, fontFamily: fonts.regular, fontSize: 16, color: colors.ink, paddingVertical: 0, ...crisp },
+  inputError: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginTop: 6 },
   chip: {
     height: 38,
     paddingHorizontal: 15,
@@ -379,9 +420,9 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 6,
   },
-  chipText: { fontFamily: fonts.medium, fontSize: 14 },
+  chipText: { fontFamily: fonts.medium, fontSize: 14, ...crisp },
   swatch: { width: 14, height: 14, borderRadius: 7, borderWidth: 1, borderColor: 'rgba(0,0,0,0.08)' },
   pill: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, alignSelf: 'flex-start' },
-  pillText: { fontFamily: fonts.medium, fontSize: 12 },
+  pillText: { fontFamily: fonts.semibold, fontSize: 12.5, letterSpacing: 0.1, ...crisp },
   card: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, ...softShadow },
 });

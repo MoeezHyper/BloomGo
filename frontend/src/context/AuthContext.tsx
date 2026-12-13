@@ -1,19 +1,9 @@
-import {
-  EmailAuthProvider,
-  GoogleAuthProvider,
-  onAuthStateChanged,
-  reauthenticateWithCredential,
-  sendPasswordResetEmail,
-  signInWithCredential,
-  signInWithEmailAndPassword,
-  signOut as firebaseSignOut,
-  updatePassword,
-} from 'firebase/auth';
 import * as SecureStore from 'expo-secure-store';
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '@/lib/api';
-import { auth, authMessage } from '@/lib/firebase';
-import { getGoogleIdToken } from '@/lib/googleSignIn';
+import { clearCache, fetchCached, getCacheScope, prefetch, prefetchImages, setCacheScope } from '@/lib/cache';
+import { googleSignIn } from '@/lib/googleSignIn';
+import { loadToken, setSessionExpiredHandler, setToken } from '@/lib/session';
 import type { Role, User } from '@/lib/types';
 
 // Last known profile, so a signed-in user stays signed in when the API is unreachable.
@@ -22,6 +12,7 @@ const USER_KEY = 'shgds.user';
 type RegisterInput = { name: string; email: string; phone: string; password: string; role: Role; city: string };
 type GoogleResult = { user: User } | { needsProfile: true; email: string; name: string };
 type ProfileInput = { name: string; phone: string; role: Role; city: string };
+type Session = { token: string; user: User };
 
 interface AuthValue {
   user: User | null;
@@ -31,7 +22,8 @@ interface AuthValue {
   signInWithGoogle: () => Promise<GoogleResult>;
   completeProfile: (input: ProfileInput) => Promise<User>;
   signOut: () => Promise<void>;
-  sendPasswordReset: (email: string) => Promise<void>;
+  requestPasswordReset: (email: string) => Promise<{ devCode?: string }>;
+  resetPassword: (email: string, code: string, password: string) => Promise<User>;
   changePassword: (current: string, next: string) => Promise<void>;
   setUser: (u: User) => void;
   refresh: () => Promise<void>;
@@ -40,155 +32,159 @@ interface AuthValue {
 
 const AuthContext = createContext<AuthValue | null>(null);
 
-// Firebase errors carry a `code`; rethrow them with a friendly message.
-const friendly = (e: any) => (e?.code?.startsWith?.('auth/') ? new Error(authMessage(e)) : e);
+// Warms the cache with the screens a role opens first, so tabs open instantly.
+// Runs after a short delay so the first screen's own requests go first. Cancelled when the
+// session ends or another one starts, and skipped if the cache now belongs to someone else.
+let warmTimer: ReturnType<typeof setTimeout> | null = null;
+function cancelWarmUp() {
+  if (warmTimer) clearTimeout(warmTimer);
+  warmTimer = null;
+}
+function warmUp(u: User) {
+  cancelWarmUp();
+  warmTimer = setTimeout(() => {
+    warmTimer = null;
+    if (getCacheScope() !== u.id) return;
+    fetchCached<{ flowers: { image?: string }[] }>('/flowers')
+      .then((r) => prefetchImages(r.flowers.slice(0, 12).map((f) => f.image)))
+      .catch(() => {});
+    prefetch('/flowers/meta/filters');
+    prefetch('/seasonal/cities');
+    if (u.role === 'customer') {
+      const city = u.garden?.city ?? u.city;
+      prefetch('/seasonal/recommendations', { city, space: u.garden?.spaceType });
+      prefetch('/seasonal/weather', { city });
+      prefetch('/bookings');
+      prefetch('/gifts/templates');
+    } else if (u.role === 'gardener') {
+      prefetch('/bookings');
+    } else if (u.role === 'decorator') {
+      prefetch('/decor/requests');
+      prefetch('/gifts/orders');
+    } else if (u.role === 'admin') {
+      prefetch('/admin/users');
+    }
+  }, 700);
+}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
-  const [user, setUser] = useState<User | null>(null);
+  const [user, setUserState] = useState<User | null>(null);
+  // Cached API data is scoped to the signed-in user: switching user empties the cache
+  // before any screen of the new user renders.
+  const setUser = useCallback((next: User | null | ((u: User | null) => User | null)) => {
+    if (typeof next !== 'function') setCacheScope(next?.id ?? null);
+    setUserState(next);
+  }, []);
   const [ready, setReady] = useState(false);
-  // Set while signIn/register run, so the auth listener doesn't load the profile twice.
-  const busy = useRef(false);
+  // Proof of a first-time Google sign-in, used by completeProfile. Never stored.
+  const googleTicket = useRef<string | null>(null);
+
+  const endSession = useCallback(async () => {
+    googleTicket.current = null;
+    cancelWarmUp();
+    clearCache();
+    await setToken(null);
+    setUser(null);
+    clearCache();
+  }, [setUser]);
 
   useEffect(() => {
-    return onAuthStateChanged(auth, async (fbUser) => {
-      if (busy.current) return;
-      if (!fbUser) {
-        setUser(null);
-        setReady(true);
-        return;
-      }
+    setSessionExpiredHandler(() => {
+      endSession();
+    });
+    (async () => {
       try {
+        if (!(await loadToken())) return;
         const { user } = await api<{ user: User }>('/auth/me');
         setUser(user);
-      } catch (e: any) {
+        warmUp(user);
+      } catch (e) {
         if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
-          // Suspended, or no profile for this account: end the Firebase session too.
-          await firebaseSignOut(auth).catch(() => {});
-          setUser(null);
+          // Session ended or account suspended.
+          await endSession();
         } else {
+          // Offline or the API is down: keep the last known profile.
           const cached = await SecureStore.getItemAsync(USER_KEY).catch(() => null);
           if (cached) setUser(JSON.parse(cached));
         }
       } finally {
         setReady(true);
       }
-    });
-  }, []);
+    })();
+    return () => setSessionExpiredHandler(null);
+  }, [endSession, setUser]);
 
   useEffect(() => {
     if (!ready) return;
     (user ? SecureStore.setItemAsync(USER_KEY, JSON.stringify(user)) : SecureStore.deleteItemAsync(USER_KEY)).catch(() => {});
   }, [user, ready]);
 
-  const startSession = useCallback(async (email: string, password: string) => {
-    await signInWithEmailAndPassword(auth, email.trim(), password);
-    try {
-      const { user } = await api<{ user: User }>('/auth/session', { method: 'POST' });
-      setUser(user);
-      return user;
-    } catch (e) {
-      await firebaseSignOut(auth).catch(() => {});
-      throw e;
-    }
-  }, []);
+  const startSession = useCallback(async ({ token, user }: Session) => {
+    googleTicket.current = null;
+    cancelWarmUp();
+    clearCache();
+    await setToken(token);
+    setUser(user);
+    warmUp(user);
+    return user;
+  }, [setUser]);
 
   const signIn = useCallback(
-    async (email: string, password: string) => {
-      busy.current = true;
-      try {
-        return await startSession(email, password);
-      } catch (e) {
-        throw friendly(e);
-      } finally {
-        busy.current = false;
-      }
-    },
+    async (email: string, password: string) =>
+      startSession(await api<Session>('/auth/login', { method: 'POST', body: { email: email.trim(), password } })),
     [startSession]
   );
 
-  // The API creates the Firebase account (so it can enforce roles); then we sign in.
   const register = useCallback(
-    async (input: RegisterInput) => {
-      busy.current = true;
-      try {
-        await api('/auth/register', { method: 'POST', body: { ...input, email: input.email.trim() } });
-        return await startSession(input.email, input.password);
-      } catch (e) {
-        throw friendly(e);
-      } finally {
-        busy.current = false;
-      }
+    async (input: RegisterInput) =>
+      startSession(await api<Session>('/auth/register', { method: 'POST', body: { ...input, email: input.email.trim() } })),
+    [startSession]
+  );
+
+  // Browser-based Google sign-in. A first-time Google user has no account yet; the
+  // caller then shows the complete-profile screen, which calls completeProfile.
+  const signInWithGoogle = useCallback(async (): Promise<GoogleResult> => {
+    const r = await googleSignIn();
+    if ('needsProfile' in r) {
+      googleTicket.current = r.ticket;
+      return { needsProfile: true, email: r.email, name: r.name };
+    }
+    return { user: await startSession(r) };
+  }, [startSession]);
+
+  const completeProfile = useCallback(
+    async (input: ProfileInput) => {
+      if (!googleTicket.current) throw new Error('Your Google sign-in expired. Please continue with Google again.');
+      return startSession(await api<Session>('/auth/complete-profile', { method: 'POST', body: { ...input, ticket: googleTicket.current } }));
     },
     [startSession]
   );
 
-  // Browser-based Google sign-in, then Firebase signInWithCredential. A first-time
-  // Google user has no profile yet; the caller then shows the complete-profile screen.
-  const signInWithGoogle = useCallback(async (): Promise<GoogleResult> => {
-    busy.current = true;
-    try {
-      const idToken = await getGoogleIdToken();
-      const cred = await signInWithCredential(auth, GoogleAuthProvider.credential(idToken));
-      try {
-        const { user } = await api<{ user: User }>('/auth/session', { method: 'POST' });
-        setUser(user);
-        return { user };
-      } catch (e) {
-        if (e instanceof ApiError && e.status === 404) {
-          return { needsProfile: true, email: cred.user.email ?? '', name: cred.user.displayName ?? '' };
-        }
-        await firebaseSignOut(auth).catch(() => {});
-        throw e;
-      }
-    } catch (e) {
-      throw friendly(e);
-    } finally {
-      busy.current = false;
-    }
+  const signOut = useCallback(() => endSession(), [endSession]);
+
+  // Emails a 6-digit code. In development (no email server) the API returns it as devCode.
+  const requestPasswordReset = useCallback(async (email: string) => {
+    const r = await api<{ message: string; devCode?: string }>('/auth/forgot-password', { method: 'POST', body: { email: email.trim() } });
+    return { devCode: r.devCode };
   }, []);
 
-  const completeProfile = useCallback(async (input: ProfileInput) => {
-    const { user } = await api<{ user: User }>('/auth/complete-profile', { method: 'POST', body: input });
-    setUser(user);
-    return user;
-  }, []);
+  const resetPassword = useCallback(
+    async (email: string, code: string, password: string) =>
+      startSession(await api<Session>('/auth/reset-password', { method: 'POST', body: { email: email.trim(), code, password } })),
+    [startSession]
+  );
 
-  const signOut = useCallback(async () => {
-    await firebaseSignOut(auth);
-    setUser(null);
-  }, []);
-
-  const sendPasswordReset = useCallback(async (email: string) => {
-    try {
-      await sendPasswordResetEmail(auth, email.trim());
-    } catch (e: any) {
-      // Don't reveal whether an account exists for this email.
-      if (e?.code === 'auth/user-not-found') return;
-      throw friendly(e);
-    }
-  }, []);
-
-  // Firebase requires a recent sign-in before changing the password.
+  // Other devices are signed out; this one gets a fresh token.
   const changePassword = useCallback(async (current: string, next: string) => {
-    const fbUser = auth.currentUser;
-    if (!fbUser?.email) throw new Error('Please sign in again and retry.');
-    try {
-      await reauthenticateWithCredential(fbUser, EmailAuthProvider.credential(fbUser.email, current));
-    } catch (e: any) {
-      if (e?.code === 'auth/invalid-credential' || e?.code === 'auth/wrong-password') throw new Error('Your current password is incorrect.');
-      throw friendly(e);
-    }
-    try {
-      await updatePassword(fbUser, next);
-    } catch (e) {
-      throw friendly(e);
-    }
-  }, []);
+    const { token, user } = await api<Session>('/auth/change-password', { method: 'POST', body: { currentPassword: current, newPassword: next } });
+    await setToken(token);
+    setUser(user);
+  }, [setUser]);
 
   const refresh = useCallback(async () => {
     const { user } = await api<{ user: User }>('/auth/me');
     setUser(user);
-  }, []);
+  }, [setUser]);
 
   const toggleFavorite = useCallback(async (slug: string) => {
     // Optimistic: flip locally first so the heart responds instantly.
@@ -206,11 +202,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser((u) => (u ? { ...u, favorites: next ? u.favorites.filter((s) => s !== slug) : [...u.favorites, slug] } : u));
       throw e;
     }
-  }, []);
+  }, [setUser]);
 
   const value = useMemo(
-    () => ({ user, ready, signIn, register, signInWithGoogle, completeProfile, signOut, sendPasswordReset, changePassword, setUser, refresh, toggleFavorite }),
-    [user, ready, signIn, register, signInWithGoogle, completeProfile, signOut, sendPasswordReset, changePassword, refresh, toggleFavorite]
+    () => ({
+      user,
+      ready,
+      signIn,
+      register,
+      signInWithGoogle,
+      completeProfile,
+      signOut,
+      requestPasswordReset,
+      resetPassword,
+      changePassword,
+      setUser,
+      refresh,
+      toggleFavorite,
+    }),
+    [user, ready, signIn, register, signInWithGoogle, completeProfile, signOut, requestPasswordReset, resetPassword, changePassword, setUser, refresh, toggleFavorite]
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

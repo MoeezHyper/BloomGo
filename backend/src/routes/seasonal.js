@@ -29,7 +29,7 @@ router.get('/recommendations', (req, res) => {
   const city = resolveCity(req);
   const month = Number(req.query.month) >= 1 && Number(req.query.month) <= 12 ? Number(req.query.month) : new Date().getMonth() + 1;
   // Garden profile drives personalisation; query params let anyone try a space type.
-  let garden = req.user?.garden || null;
+  let garden = req.user?.toPublic().garden || null;
   if (req.query.space || req.query.sunlight) {
     garden = { ...(garden || {}), ...(req.query.space && { spaceType: req.query.space }), ...(req.query.sunlight && { sunlight: req.query.sunlight }) };
   }

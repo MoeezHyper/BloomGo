@@ -1,52 +1,111 @@
-import { Ionicons } from '@expo/vector-icons';
-import { Image } from 'expo-image';
-import { LinearGradient } from 'expo-linear-gradient';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { ReactNode } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { ComponentRef, ReactNode, useCallback, useRef } from 'react';
+import { Keyboard, KeyboardAvoidingView, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, fonts, radius } from '@/theme';
-import { FadeIn, IconButton, T } from './ui';
+import { colors, fonts, space } from '@/theme';
+import { Fade, Rise } from './motion';
+import { IconButton, T } from './ui';
 
-// Shared frame for sign-in / sign-up / recovery: photo band, then a form card.
-export function AuthShell({ eyebrow, title, subtitle, children, onBack }: { eyebrow: string; title: string; subtitle?: string; children: ReactNode; onBack?: () => void }) {
+// Room kept under a focused field for its hint or error line.
+const FIELD_ROOM = 72;
+
+// Shared frame for sign-in, sign-up and recovery: a quiet top bar, a serif headline, then the form.
+// `aside` sits at the right of the top bar (e.g. a step indicator); `footer` is pinned to the bottom.
+export function AuthShell({
+  title,
+  subtitle,
+  children,
+  footer,
+  aside,
+  onBack,
+}: {
+  title: string;
+  subtitle?: string;
+  children: ReactNode;
+  footer?: ReactNode;
+  aside?: ReactNode;
+  onBack?: () => void;
+}) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
+  const compact = useWindowDimensions().width < 380;
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const back = onBack ?? (() => (router.canGoBack() ? router.back() : router.replace('/welcome')));
+
+  // Edge-to-edge Android does not resize the window for the keyboard, so once the
+  // view has shrunk, scroll the focused field (and the line under it) into view.
+  useFocusEffect(
+    useCallback(() => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const sub = Keyboard.addListener('keyboardDidShow', (e) => {
+        const visibleBottom = e.endCoordinates.screenY;
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          const input = TextInput.State.currentlyFocusedInput();
+          const content = scrollRef.current?.getInnerViewRef();
+          if (!input || !content) return;
+          input.measureInWindow((_x, y, _w, h) => {
+            if (y + h + FIELD_ROOM <= visibleBottom) return;
+            input.measureLayout(content, (_cx, cy, _cw, ch) => {
+              scrollRef.current?.scrollTo({ y: cy + ch + FIELD_ROOM - visibleBottom, animated: true });
+            });
+          });
+        }, 120);
+      });
+      return () => {
+        clearTimeout(timer);
+        sub.remove();
+      };
+    }, [])
+  );
+
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.bg }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <StatusBar style="light" />
-      <ScrollView keyboardShouldPersistTaps="handled" showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: insets.bottom + 32 }}>
-        <View style={styles.band}>
-          <Image source={require('../../assets/images/auth.jpg')} style={StyleSheet.absoluteFill} contentFit="cover" />
-          <LinearGradient colors={['rgba(10,22,14,0.6)', 'rgba(10,22,14,0.15)', 'rgba(250,247,242,0)']} style={StyleSheet.absoluteFill} />
-          <View style={{ position: 'absolute', top: insets.top + 8, left: 20, right: 20, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            <IconButton icon="chevron-back" bg="rgba(255,255,255,0.92)" bordered={false} onPress={onBack ?? (() => (router.canGoBack() ? router.back() : router.replace('/welcome')))} />
-            <View style={styles.brandPill}>
-              <Ionicons name="leaf" size={13} color={colors.gold} style={{ marginRight: 6 }} />
-              <T style={{ fontFamily: fonts.medium, fontSize: 11, letterSpacing: 0.8, color: colors.white, textTransform: 'uppercase' }}>
-                Smart Home Gardening
-              </T>
-            </View>
+    <View style={styles.root}>
+      <StatusBar style="dark" />
+      <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
+        <ScrollView
+          ref={scrollRef}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={[styles.content, { paddingTop: insets.top + space.sm, paddingBottom: insets.bottom + space.xl }]}
+        >
+          <View style={[styles.topBar, compact && { marginBottom: space.xxl }]}>
+            <IconButton icon="chevron-back" size={44} bg={colors.surface} onPress={back} accessibilityLabel="Go back" />
+            {aside && <Fade delay={120}>{aside}</Fade>}
           </View>
-        </View>
-        <View style={styles.sheet}>
-          <FadeIn>
-            <T variant="eyebrow">{eyebrow}</T>
-            <T variant="title" style={{ marginTop: 10 }}>{title}</T>
-            {subtitle && <T variant="body" color={colors.muted} style={{ marginTop: 8 }}>{subtitle}</T>}
-          </FadeIn>
-          <FadeIn delay={120} style={{ marginTop: 26 }}>
+          {/* Entrance: headline, then subtitle, then the form, each a short rise. Runs once per mount
+              (Register remounts the shell per step, which doubles as its step transition). */}
+          <Rise distance={10}>
+            <T style={[styles.title, compact && styles.titleCompact]} accessibilityRole="header">{title}</T>
+          </Rise>
+          {!!subtitle && (
+            <Rise delay={60} distance={8}>
+              <T variant="body" color={colors.muted} style={styles.subtitle}>{subtitle}</T>
+            </Rise>
+          )}
+          <Rise delay={130} distance={12} style={{ marginTop: space.xxxl }}>
             {children}
-          </FadeIn>
-        </View>
-      </ScrollView>
-    </KeyboardAvoidingView>
+          </Rise>
+          {footer && (
+            <Fade delay={260} style={styles.footer}>
+              {footer}
+            </Fade>
+          )}
+        </ScrollView>
+      </KeyboardAvoidingView>
+      <View pointerEvents="none" style={[styles.statusBar, { height: insets.top }]} />
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  band: { height: 230, backgroundColor: colors.forest },
-  brandPill: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(15,30,20,0.5)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.25)' },
-  sheet: { marginTop: -36, backgroundColor: colors.bg, borderTopLeftRadius: 32, borderTopRightRadius: 32, paddingHorizontal: 24, paddingTop: 30 },
+  root: { flex: 1, backgroundColor: colors.bg },
+  statusBar: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: colors.bg },
+  content: { flexGrow: 1, paddingHorizontal: space.page },
+  topBar: { height: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: space.xxxl },
+  title: { fontFamily: fonts.serif, fontSize: 34, lineHeight: 40, color: colors.ink, letterSpacing: -0.4 },
+  titleCompact: { fontSize: 30, lineHeight: 36 },
+  subtitle: { marginTop: space.sm },
+  footer: { flexGrow: 1, justifyContent: 'flex-end', paddingTop: space.xxxl },
 });

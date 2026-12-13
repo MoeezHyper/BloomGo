@@ -1,5 +1,5 @@
-// Return address for Google sign-in. The browser session hands the result to
-// googleSignIn.ts; if the router also opens this link, just step back.
+// Return address for Google sign-in. The link only carries the sign-in state;
+// googleSignIn.ts collects the outcome from the API. If the router opens it, step back.
 import { useRouter } from 'expo-router';
 import { useEffect } from 'react';
 import { View } from 'react-native';

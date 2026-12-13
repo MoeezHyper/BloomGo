@@ -71,8 +71,8 @@ export default function GardenProfile() {
         title={onboarding ? undefined : 'Garden profile'}
         right={
           onboarding ? (
-            <Pressable onPress={() => router.back()} hitSlop={10}>
-              <T style={{ fontFamily: fonts.semibold, fontSize: 15 }} color={colors.muted}>Skip</T>
+            <Pressable onPress={() => router.back()} hitSlop={10} accessibilityRole="button">
+              <T style={{ fontFamily: fonts.semibold, fontSize: 15 }} color={colors.forest}>Skip</T>
             </Pressable>
           ) : undefined
         }
@@ -145,12 +145,12 @@ export default function GardenProfile() {
           />
         </Section>
 
-        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 26, padding: 16, backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.line }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 26, padding: 16, backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.line }}>
           <View style={{ flex: 1 }}>
             <T variant="bodyStrong">Pets at home</T>
             <T variant="caption">We’ll flag flowers that are toxic to cats & dogs</T>
           </View>
-          <Switch value={form.hasPets} onValueChange={(v) => set('hasPets', v)} trackColor={{ true: colors.forestSoft, false: colors.line }} thumbColor={form.hasPets ? colors.forest : '#fff'} />
+          <Switch value={form.hasPets} onValueChange={(v) => set('hasPets', v)} trackColor={{ true: colors.forestSoft, false: colors.lineStrong }} thumbColor={form.hasPets ? colors.forest : colors.white} accessibilityLabel="Pets at home" />
         </View>
 
         <Section title="Favourite colours" hint="Optional — boosts matching flowers.">

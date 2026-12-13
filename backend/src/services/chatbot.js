@@ -146,7 +146,7 @@ function reply({ message, context = {}, user }) {
   if (intents.includes('recommend') || (intents.includes('season') && !flower)) {
     const month = new Date().getMonth() + 1;
     const rec = recommend({ city, month, garden: user?.garden });
-    const petSafe = has(text, 'pet') || has(text, 'pets');
+    const petSafe = intents.includes('pets');
     const ok = (r) => !petSafe || !flowerBySlug(r.slug).toxicToPets;
     // Mix what is flowering now with what to sow now for later colour.
     const list = [...rec.blooming.filter(ok).slice(0, 2), ...rec.sowNow.filter(ok).slice(0, 2)];

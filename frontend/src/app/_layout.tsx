@@ -6,6 +6,7 @@ import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
 import { useEffect } from 'react';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { screenTransitions } from '@/components/motion';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { ToastProvider } from '@/context/ToastContext';
 import { colors } from '@/theme';
@@ -48,24 +49,24 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
   const isPro = role === 'gardener' || role === 'decorator';
 
   return (
-    <Stack screenOptions={{ headerShown: false, animation: 'slide_from_right', contentStyle: { backgroundColor: colors.bg } }}>
-      <Stack.Screen name="index" options={{ animation: 'fade' }} />
+    <Stack screenOptions={{ headerShown: false, ...screenTransitions.push, contentStyle: { backgroundColor: colors.bg } }}>
+      <Stack.Screen name="index" options={screenTransitions.fade} />
 
       <Stack.Protected guard={!user}>
-        <Stack.Screen name="(auth)" options={{ animation: 'fade' }} />
+        <Stack.Screen name="(auth)" options={screenTransitions.fade} />
       </Stack.Protected>
 
       {/* Role-based areas */}
       <Stack.Protected guard={role === 'customer'}>
-        <Stack.Screen name="customer" options={{ animation: 'fade' }} />
+        <Stack.Screen name="customer" options={screenTransitions.fade} />
         <Stack.Screen name="settings/garden" />
       </Stack.Protected>
       <Stack.Protected guard={isPro}>
-        <Stack.Screen name="pro" options={{ animation: 'fade' }} />
+        <Stack.Screen name="pro" options={screenTransitions.fade} />
         <Stack.Screen name="settings/professional" />
       </Stack.Protected>
       <Stack.Protected guard={role === 'admin'}>
-        <Stack.Screen name="admin" options={{ animation: 'fade' }} />
+        <Stack.Screen name="admin" options={screenTransitions.fade} />
         <Stack.Screen name="user/[id]" />
       </Stack.Protected>
 
@@ -76,8 +77,13 @@ function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
         <Stack.Screen name="calendar" />
         <Stack.Screen name="settings/edit-profile" />
         <Stack.Screen name="settings/addresses" />
-        <Stack.Screen name="settings/address-form" options={{ animation: 'slide_from_bottom' }} />
+        <Stack.Screen name="settings/address-form" options={screenTransitions.modal} />
         <Stack.Screen name="settings/password" />
+
+        {/* Modules: garden services, ceremony decor, bouquets & gifts */}
+        <Stack.Screen name="services" />
+        <Stack.Screen name="decor" />
+        <Stack.Screen name="gifts" />
       </Stack.Protected>
     </Stack>
   );

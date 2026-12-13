@@ -1,5 +1,5 @@
 const express = require('express');
-const db = require('../db');
+const User = require('../models/User');
 const { requireAuth, optionalAuth } = require('../middleware/auth');
 const { FLOWERS, flowerBySlug } = require('../data/flowers');
 const { cityById } = require('../data/cities');
@@ -90,14 +90,16 @@ router.get('/favorites/list', requireAuth, (req, res) => {
   res.json({ flowers });
 });
 
-router.post('/:slug/favorite', requireAuth, (req, res) => {
+router.post('/:slug/favorite', requireAuth, async (req, res) => {
   const f = flowerBySlug(req.params.slug);
   if (!f) return res.status(404).json({ error: 'Flower not found.' });
-  const u = req.user;
-  const isFavorite = !u.favorites.includes(f.slug);
-  u.favorites = isFavorite ? [...u.favorites, f.slug] : u.favorites.filter((s) => s !== f.slug);
-  db.save();
-  res.json({ isFavorite, favorites: u.favorites });
+  const isFavorite = !req.user.favorites.includes(f.slug);
+  // Atomic, so quick double taps can't lose an update.
+  const u = await User.findByIdAndUpdate(req.user._id, isFavorite ? { $addToSet: { favorites: f.slug } } : { $pull: { favorites: f.slug } }, {
+    returnDocument: 'after',
+    projection: { favorites: 1 },
+  });
+  res.json({ isFavorite, favorites: [...u.favorites] });
 });
 
 router.get('/:slug', optionalAuth, (req, res) => {

@@ -15,6 +15,20 @@ const SKILLS = {
   decorator: ['Mehndi & Nikah decor', 'Stage design', 'Entrance arches', 'Petal work', 'Table centrepieces', 'Birthday decor', 'Corporate events', 'Car decoration'],
 };
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+// Islamabad (the default city) first; the shared CITIES order is left alone for other screens.
+const AREA_CITIES = [...CITIES.filter((c) => c.id === 'islamabad'), ...CITIES.filter((c) => c.id !== 'islamabad')];
+
+function SectionTitle({ title, count, hint }: { title: string; count: number; hint?: string }) {
+  return (
+    <View style={{ marginTop: 26, marginBottom: 12 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <T variant="subheading">{title}</T>
+        {count > 0 && <T variant="label" color={colors.forestSoft}>{count} selected</T>}
+      </View>
+      {hint && <T variant="caption" style={{ marginTop: 2 }}>{hint}</T>}
+    </View>
+  );
+}
 
 export default function ProfessionalProfile() {
   const router = useRouter();
@@ -54,7 +68,7 @@ export default function ProfessionalProfile() {
     <Page keyboard>
       <TopBar
         title={onboarding ? undefined : 'Professional profile'}
-        right={onboarding ? <Pressable onPress={() => router.back()} hitSlop={10}><T style={{ fontFamily: fonts.semibold, fontSize: 15 }} color={colors.muted}>Skip</T></Pressable> : undefined}
+        right={onboarding ? <Pressable onPress={() => router.back()} hitSlop={10} accessibilityRole="button"><T style={{ fontFamily: fonts.semibold, fontSize: 15 }} color={colors.forest}>Skip</T></Pressable> : undefined}
       />
       <Gutter>
         <FadeIn>
@@ -63,14 +77,14 @@ export default function ProfessionalProfile() {
           <T variant="body" color={colors.muted} style={{ marginTop: 6 }}>A complete profile helps you get matched with the right jobs.</T>
         </FadeIn>
 
-        <T variant="subheading" style={{ marginTop: 26, marginBottom: 12 }}>Skills</T>
+        <SectionTitle title="Skills" count={skills.length} hint="Pick everything you offer." />
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           {SKILLS[kind].map((s) => (
             <Chip key={s} label={s} active={skills.includes(s)} onPress={() => toggle(skills, setSkills, s)} tone="sage" />
           ))}
         </View>
 
-        <T variant="subheading" style={{ marginTop: 26, marginBottom: 12 }}>Available days</T>
+        <SectionTitle title="Available days" count={days.length} />
         <View style={{ flexDirection: 'row', gap: 6 }}>
           {DAYS.map((d) => (
             <Chip key={d} label={d} active={days.includes(d)} onPress={() => toggle(days, setDays, d)} style={{ flex: 1, paddingHorizontal: 0, justifyContent: 'center' }} />
@@ -83,9 +97,9 @@ export default function ProfessionalProfile() {
         </View>
         <Input label="Working hours" icon="time-outline" placeholder="e.g. 9:00 AM – 5:00 PM" value={hours} onChangeText={setHours} style={{ marginTop: 16 }} />
 
-        <T variant="subheading" style={{ marginTop: 26, marginBottom: 12 }}>Service areas</T>
+        <SectionTitle title="Service areas" count={areas.length} hint="Cities where you take jobs." />
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-          {CITIES.map((c) => (
+          {AREA_CITIES.map((c) => (
             <Chip key={c.id} label={c.name} active={areas.includes(c.id)} onPress={() => toggle(areas, setAreas, c.id)} tone="sage" />
           ))}
         </View>

@@ -1,43 +1,60 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import type { BottomTabBarProps } from 'expo-router/js-tabs';
-import { useEffect, useRef } from 'react';
-import { Animated, LayoutAnimation, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useEffect } from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
+import { FadeIn, interpolateColor, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Animated, EASE_OUT, useReducedMotion } from '@/components/motion';
 import { useKeyboardVisible } from '@/hooks/useKeyboardVisible';
 import { colors, fonts, shadow } from '@/theme';
 
 type IconName = keyof typeof Ionicons.glyphMap;
 export type TabIcons = Record<string, [IconName, IconName]>;
 
+const DURATION = 260;
+const labelIn = FadeIn.duration(200).delay(70).easing(EASE_OUT);
+
+// One tab. The active tab widens into a forest pill (width, colour and padding ease together)
+// and its label fades in. Runs on the UI thread, no bounce.
 function TabItem({ focused, label, icons, onPress }: { focused: boolean; label: string; icons: [IconName, IconName]; onPress: () => void }) {
-  const v = useRef(new Animated.Value(focused ? 1 : 0)).current;
+  const reduced = useReducedMotion();
+  const p = useSharedValue(focused ? 1 : 0);
   useEffect(() => {
-    Animated.spring(v, { toValue: focused ? 1 : 0, useNativeDriver: false, speed: 18, bounciness: 6 }).start();
-  }, [focused, v]);
+    const to = focused ? 1 : 0;
+    p.value = reduced ? to : withTiming(to, { duration: DURATION, easing: EASE_OUT });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focused, reduced]);
+  const grow = useAnimatedStyle(() => ({ flex: 1 + 1.2 * p.value }));
+  const pill = useAnimatedStyle(() => ({
+    backgroundColor: interpolateColor(p.value, [0, 1], ['rgba(24,59,39,0)', colors.forest]),
+    paddingHorizontal: 10 + 6 * p.value,
+  }));
   return (
-    <Pressable onPress={onPress} style={[styles.item, { flex: focused ? 2.2 : 1 }]} hitSlop={4}>
-      <Animated.View
-        style={[
-          styles.pill,
-          {
-            backgroundColor: v.interpolate({ inputRange: [0, 1], outputRange: ['rgba(31,61,43,0)', colors.forest] }),
-            paddingHorizontal: v.interpolate({ inputRange: [0, 1], outputRange: [10, 16] }),
-          },
-        ]}
+    <Animated.View style={[styles.item, grow]}>
+      <Pressable
+        onPress={onPress}
+        hitSlop={4}
+        style={styles.press}
+        accessibilityRole="tab"
+        accessibilityLabel={label}
+        accessibilityState={{ selected: focused }}
       >
-        <Ionicons name={focused ? icons[1] : icons[0]} size={21} color={focused ? colors.white : colors.muted} />
-        {focused && (
-          <Text style={styles.label} numberOfLines={1}>
-            {label}
-          </Text>
-        )}
-      </Animated.View>
-    </Pressable>
+        <Animated.View style={[styles.pill, pill]}>
+          {/* Inactive icons use muted (6:1 on white) so every tab is easy to find. */}
+          <Ionicons name={focused ? icons[1] : icons[0]} size={21} color={focused ? colors.white : colors.muted} />
+          {focused && (
+            <Animated.Text entering={reduced ? undefined : labelIn} style={styles.label} numberOfLines={1}>
+              {label}
+            </Animated.Text>
+          )}
+        </Animated.View>
+      </Pressable>
+    </Animated.View>
   );
 }
 
-// Floating, frosted tab bar used by every role's tab layout.
+// Floating tab bar used by every role's tab layout.
 export function makeTabBar(icons: TabIcons) {
   return function TabBar({ state, descriptors, emitter, navigateToTab }: BottomTabBarProps) {
     const insets = useSafeAreaInsets();
@@ -45,7 +62,7 @@ export function makeTabBar(icons: TabIcons) {
     if (keyboard) return null;
     return (
       <View style={[styles.wrap, { bottom: Math.max(insets.bottom, 12) + 4 }]} pointerEvents="box-none">
-        <View style={styles.bar}>
+        <View style={styles.bar} accessibilityRole="tablist">
           {state.routes.map((route, index) => {
             const options = descriptors[route.key]?.options;
             if (!icons[route.name] || (options as any)?.href === null) return null;
@@ -61,7 +78,6 @@ export function makeTabBar(icons: TabIcons) {
                   const event = emitter.emit({ type: 'tabPress', target: route.key, canPreventDefault: true });
                   if (!focused && !event.defaultPrevented) {
                     Haptics.selectionAsync().catch(() => {});
-                    LayoutAnimation.configureNext(LayoutAnimation.create(220, 'easeInEaseOut', 'scaleX'));
                     navigateToTab(route.key);
                   }
                 }}
@@ -87,10 +103,11 @@ const styles = StyleSheet.create({
     maxWidth: 520,
     backgroundColor: colors.white,
     borderWidth: 1,
-    borderColor: 'rgba(31,61,43,0.08)',
+    borderColor: colors.line,
     ...shadow,
   },
-  item: { flex: 1, alignItems: 'center', justifyContent: 'center' },
-  pill: { flexDirection: 'row', alignItems: 'center', gap: 7, height: 46, borderRadius: 23 },
-  label: { color: colors.white, fontFamily: fonts.semibold, fontSize: 13 },
+  item: { alignItems: 'center', justifyContent: 'center' },
+  press: { alignSelf: 'stretch', alignItems: 'center', justifyContent: 'center' },
+  pill: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, height: 46, borderRadius: 23, overflow: 'hidden' },
+  label: { color: colors.white, fontFamily: fonts.semibold, fontSize: 13.5, includeFontPadding: false },
 });

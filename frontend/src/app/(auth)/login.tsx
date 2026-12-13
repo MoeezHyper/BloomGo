@@ -1,104 +1,125 @@
-import { Ionicons } from '@expo/vector-icons';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useState } from 'react';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { ComponentRef, useRef, useState } from 'react';
+import { Keyboard, StyleSheet, TextInput, View } from 'react-native';
 import { AuthShell } from '@/components/AuthShell';
-import { GoogleButton, OrDivider } from '@/components/GoogleButton';
-import { Button, Input, T, Tap } from '@/components/ui';
+import { DemoAccount, DemoAccountsSheet } from '@/components/auth/DemoAccountsSheet';
+import { AuthPrompt, EMAIL_RE, FormError, OrDivider, TextLink } from '@/components/auth/parts';
+import { GoogleButton } from '@/components/GoogleButton';
+import { Button, Input } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
-import { DEMO_ACCOUNTS, homeFor } from '@/lib/constants';
-import { colors, fonts, radius } from '@/theme';
+import { homeFor } from '@/lib/constants';
+import { space } from '@/theme';
+
+type Errors = { email?: string; password?: string; form?: string | null };
 
 export default function Login() {
   const router = useRouter();
   const { signIn } = useAuth();
   const toast = useToast();
   const params = useLocalSearchParams<{ email?: string }>();
+  const passwordRef = useRef<ComponentRef<typeof TextInput>>(null);
   const [email, setEmail] = useState(params.email ?? '');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Errors>({});
+  const [demoOpen, setDemoOpen] = useState(false);
 
   async function submit(e = email, p = password) {
-    if (!e.trim() || !p) return setError('Enter your email and password.');
-    setError(null);
+    const next: Errors = {};
+    if (!e.trim()) next.email = 'Enter your email address.';
+    else if (!EMAIL_RE.test(e.trim())) next.email = 'Enter a valid email address.';
+    if (!p) next.password = 'Enter your password.';
+    setErrors(next);
+    if (next.email || next.password) return;
+    Keyboard.dismiss();
     setLoading(true);
     try {
       const user = await signIn(e.trim(), p);
       toast(`Welcome back, ${user.name.split(' ')[0]}!`);
       router.replace(homeFor(user.role));
     } catch (err: any) {
-      setError(err.message);
+      setErrors({ form: err.message });
     } finally {
       setLoading(false);
     }
   }
 
+  function pickDemo(a: DemoAccount) {
+    setDemoOpen(false);
+    setEmail(a.email);
+    setPassword(a.password);
+    submit(a.email, a.password);
+  }
+
   return (
-    <AuthShell eyebrow="Welcome back" title={'Sign in to your\ngarden.'} subtitle="Pick up right where you left off.">
-      <View style={{ gap: 16 }}>
-        <Input label="Email" icon="mail-outline" placeholder="you@example.com" value={email} onChangeText={setEmail} autoCapitalize="none" keyboardType="email-address" autoComplete="email" />
-        <Input label="Password" icon="lock-closed-outline" placeholder="Your password" value={password} onChangeText={setPassword} secure autoComplete="password" onSubmitEditing={() => submit()} />
-      </View>
-      <Pressable onPress={() => router.push({ pathname: '/forgot-password', params: { email } })} hitSlop={8} style={{ alignSelf: 'flex-end', marginTop: 12 }}>
-        <T style={{ fontFamily: fonts.semibold, fontSize: 14 }} color={colors.forest}>Forgot password?</T>
-      </Pressable>
-
-      {error && (
-        <View style={styles.error}>
-          <Ionicons name="alert-circle" size={18} color={colors.danger} />
-          <T variant="caption" color={colors.danger} style={{ flex: 1 }}>{error}</T>
-        </View>
-      )}
-
-      <Button title="Sign in" onPress={() => submit()} loading={loading} style={{ marginTop: 22, borderRadius: 999 }} />
-      <OrDivider />
-      <GoogleButton onError={setError} />
-
-      <View style={styles.dividerRow}>
-        <View style={styles.line} />
-        <T variant="eyebrow" color={colors.muted}>One-tap demo sign in</T>
-        <View style={styles.line} />
-      </View>
-      <View style={styles.demoGrid}>
-        {DEMO_ACCOUNTS.map((a) => (
-          <Tap
-            key={a.email}
-            style={styles.demo}
-            onPress={() => {
-              setEmail(a.email);
-              setPassword(a.password);
-              submit(a.email, a.password);
+    <AuthShell
+      title="Welcome back."
+      subtitle="Sign in to look after your garden, bookings and orders."
+      footer={<AuthPrompt prompt="New here?" action="Create an account" onPress={() => router.replace('/register')} />}
+    >
+      <View style={{ gap: space.xl }}>
+        <Input
+          label="Email"
+          icon="mail-outline"
+          placeholder="you@example.com"
+          value={email}
+          onChangeText={(v) => {
+            setEmail(v);
+            if (errors.email) setErrors((x) => ({ ...x, email: undefined }));
+          }}
+          error={errors.email}
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="email-address"
+          autoComplete="email"
+          textContentType="emailAddress"
+          returnKeyType="next"
+          submitBehavior="submit"
+          onSubmitEditing={() => passwordRef.current?.focus()}
+        />
+        <View>
+          <Input
+            ref={passwordRef}
+            label="Password"
+            icon="lock-closed-outline"
+            placeholder="Your password"
+            value={password}
+            onChangeText={(v) => {
+              setPassword(v);
+              if (errors.password) setErrors((x) => ({ ...x, password: undefined }));
             }}
-          >
-            <View style={styles.demoIconWrap}>
-              <Ionicons name={a.icon} size={17} color={colors.forest} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <T style={{ fontFamily: fonts.semibold, fontSize: 13 }} color={colors.ink}>{a.label}</T>
-              <T style={{ fontSize: 11, fontFamily: fonts.regular }} color={colors.muted} numberOfLines={1}>{a.email}</T>
-            </View>
-          </Tap>
-        ))}
+            error={errors.password}
+            secure
+            autoCapitalize="none"
+            autoCorrect={false}
+            autoComplete="current-password"
+            textContentType="password"
+            returnKeyType="go"
+            onSubmitEditing={() => submit()}
+          />
+          <View style={styles.forgot}>
+            <TextLink label="Forgot password?" onPress={() => router.push({ pathname: '/forgot-password', params: { email: email.trim() } })} />
+          </View>
+        </View>
       </View>
 
-      <View style={styles.footer}>
-        <T variant="body" color={colors.muted}>New here?</T>
-        <Pressable onPress={() => router.replace('/register')} hitSlop={8}>
-          <T style={{ fontFamily: fonts.semibold, fontSize: 15 }} color={colors.forest}>Create an account</T>
-        </Pressable>
+      <FormError message={errors.form} style={{ marginTop: space.xl }} />
+
+      <Button title="Sign in" onPress={() => submit()} loading={loading} style={{ marginTop: space.xl }} />
+      <OrDivider />
+      <GoogleButton onError={(m) => setErrors(m ? { form: m } : {})} />
+
+      <View style={styles.demo}>
+        <TextLink label="Use a demo account" muted onPress={() => setDemoOpen(true)} disabled={loading} />
       </View>
+
+      <DemoAccountsSheet visible={demoOpen} onClose={() => setDemoOpen(false)} onPick={pickDemo} />
     </AuthShell>
   );
 }
 
 const styles = StyleSheet.create({
-  error: { flexDirection: 'row', gap: 8, alignItems: 'center', backgroundColor: colors.dangerSoft, padding: 12, borderRadius: 12, marginTop: 16 },
-  dividerRow: { flexDirection: 'row', alignItems: 'center', gap: 12, marginTop: 30, marginBottom: 14 },
-  line: { flex: 1, height: 1, backgroundColor: colors.line },
-  demoGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  demo: { width: '48.4%', flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: 16, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
-  demoIconWrap: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.sageSoft, alignItems: 'center', justifyContent: 'center' },
-  footer: { flexDirection: 'row', justifyContent: 'center', gap: 6, marginTop: 28 },
+  forgot: { alignSelf: 'flex-end', marginTop: space.md },
+  demo: { alignItems: 'center', marginTop: space.xl },
 });

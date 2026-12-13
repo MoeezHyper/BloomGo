@@ -1,44 +1,52 @@
-// Accounts live in Firebase Auth. The app signs in, resets and changes passwords
-// with the Firebase SDK directly; these routes manage the matching app profile.
+// Email + password accounts, sessions (JWT), password changes and reset codes.
+// Google sign-in lives in googleAuth.js and finishes here with /complete-profile.
+const crypto = require('crypto');
 const express = require('express');
-const db = require('../db');
-const { auth } = require('../firebase');
-const { requireAuth, requireFirebaseUser } = require('../middleware/auth');
+const User = require('../models/User');
+const { requireAuth, SUSPENDED } = require('../middleware/auth');
 const { PUBLIC_ROLES, EMAIL_RE, publicUser, passwordProblem, trimStr } = require('../utils');
-const { AVATAR_COLORS } = require('../data/seedUsers');
 const { cityById } = require('../data/cities');
+const { hashPassword, checkPassword, burnTime, verifyTicket } = require('../services/tokens');
+const { createUser, session } = require('../services/accounts');
+const { mailConfigured, sendResetCode } = require('../services/mailer');
+const { IS_DEV } = require('../config');
 
 const router = express.Router();
 
-function newProfile({ uid, name, email, phone, role, city }) {
-  return {
-    id: db.newId(),
-    uid,
-    name,
-    email,
-    phone,
-    role,
-    city,
-    status: 'active',
-    avatarColor: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
-    addresses: [],
-    garden: null,
-    professional:
-      role === 'customer'
-        ? null
-        : { skills: [], experienceYears: 0, serviceAreas: [city], availableDays: [], hours: '', bio: '', rate: 0 },
-    favorites: [],
-    createdAt: new Date().toISOString(),
-  };
+const normEmail = (v) => trimStr(v, 120).toLowerCase();
+const isDuplicate = (e) => e?.code === 11000;
+const EXISTS = 'An account with this email already exists.';
+
+function profileProblem({ name, role, city }) {
+  if (name.length < 2) return 'Please enter your full name.';
+  if (!PUBLIC_ROLES.includes(role)) return 'Please choose a valid account type.';
+  if (!cityById(city)) return 'Please choose your city.';
+  return null;
 }
 
-const findByEmail = (email) => db.data.users.find((u) => u.email === String(email || '').trim().toLowerCase());
+// ---- Sign-in attempt limit: 10 failures per email per 15 minutes ----
+const FAIL_WINDOW_MS = 15 * 60 * 1000;
+const MAX_FAILS = 10;
+const failures = new Map();
 
-// Creates the Firebase account and the profile together, so roles and the
-// password rule are enforced here rather than trusted from the client.
+function tooManyFailures(email) {
+  const f = failures.get(email);
+  if (!f) return false;
+  if (Date.now() - f.first > FAIL_WINDOW_MS) {
+    failures.delete(email);
+    return false;
+  }
+  return f.count >= MAX_FAILS;
+}
+function noteFailure(email) {
+  const f = failures.get(email);
+  if (!f || Date.now() - f.first > FAIL_WINDOW_MS) failures.set(email, { count: 1, first: Date.now() });
+  else f.count += 1;
+}
+
 router.post('/register', async (req, res) => {
   const name = trimStr(req.body.name, 80);
-  const email = trimStr(req.body.email, 120).toLowerCase();
+  const email = normEmail(req.body.email);
   const phone = trimStr(req.body.phone, 30);
   const { password, role = 'customer', city = 'islamabad' } = req.body;
 
@@ -46,55 +54,154 @@ router.post('/register', async (req, res) => {
   if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Please enter a valid email address.' });
   const pwErr = passwordProblem(password);
   if (pwErr) return res.status(400).json({ error: pwErr });
-  if (!PUBLIC_ROLES.includes(role)) return res.status(400).json({ error: 'Please choose a valid account type.' });
-  if (!cityById(city)) return res.status(400).json({ error: 'Please choose your city.' });
-  if (findByEmail(email)) return res.status(409).json({ error: 'An account with this email already exists.' });
+  const err = profileProblem({ name, role, city });
+  if (err) return res.status(400).json({ error: err });
+  if (await User.exists({ email })) return res.status(409).json({ error: EXISTS });
 
-  let account;
   try {
-    account = await auth.createUser({ email, password, displayName: name });
+    const user = await createUser({ name, email, phone, role, city, passwordHash: await hashPassword(password) });
+    res.status(201).json(session(user));
   } catch (e) {
-    if (e.code === 'auth/email-already-exists') return res.status(409).json({ error: 'An account with this email already exists.' });
-    if (e.code === 'auth/invalid-password') return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+    if (isDuplicate(e)) return res.status(409).json({ error: EXISTS });
     throw e;
   }
+});
 
-  const user = newProfile({ uid: account.uid, name, email, phone, role, city });
-  db.data.users.push(user);
-  db.save();
-  res.status(201).json({ user: publicUser(user) });
+router.post('/login', async (req, res) => {
+  const email = normEmail(req.body.email);
+  const password = req.body.password;
+  if (!email || typeof password !== 'string' || !password) return res.status(400).json({ error: 'Please enter your email and password.' });
+  if (tooManyFailures(email)) return res.status(429).json({ error: 'Too many sign-in attempts. Please wait 15 minutes and try again.' });
+
+  const user = await User.findOne({ email });
+  const ok = user?.passwordHash ? await checkPassword(password, user.passwordHash) : await burnTime(password);
+  if (!ok) {
+    noteFailure(email);
+    return res.status(401).json({ error: 'Incorrect email or password.' });
+  }
+  failures.delete(email);
+  if (user.status === 'suspended') return res.status(403).json({ error: SUSPENDED });
+  user.lastLoginAt = new Date();
+  await user.save();
+  res.json(session(user));
 });
 
 router.get('/me', requireAuth, (req, res) => res.json({ user: publicUser(req.user) }));
 
-// Called right after a Firebase sign-in. A first-time Google user has a Firebase
-// account but no profile yet: 404 tells the app to ask for their role and city.
-router.post('/session', requireFirebaseUser, (req, res) => {
-  if (!req.user) {
-    return res.status(404).json({ error: 'Finish setting up your account.', needsProfile: true, email: req.firebase.email, name: req.firebase.name || '' });
+// Ends every other session (tokenVersion changes) but keeps this device signed in.
+router.post('/change-password', requireAuth, async (req, res) => {
+  const { currentPassword, newPassword } = req.body;
+  const u = req.user;
+  // Accounts created with Google have no password yet; they can set one here.
+  if (u.passwordHash && !(await checkPassword(currentPassword, u.passwordHash))) {
+    return res.status(400).json({ error: 'Your current password is incorrect.' });
   }
-  req.user.lastLoginAt = new Date().toISOString();
-  db.save();
-  res.json({ user: publicUser(req.user) });
+  const pwErr = passwordProblem(newPassword);
+  if (pwErr) return res.status(400).json({ error: pwErr });
+  u.passwordHash = await hashPassword(newPassword);
+  u.tokenVersion = (u.tokenVersion || 0) + 1;
+  await u.save();
+  res.json(session(u));
 });
 
-// Creates the profile for a Google account signing in for the first time.
-router.post('/complete-profile', requireFirebaseUser, (req, res) => {
-  if (req.user) return res.json({ user: publicUser(req.user) });
-  const email = String(req.firebase.email || '').toLowerCase();
-  const name = trimStr(req.body.name, 80) || trimStr(req.firebase.name, 80);
+// ---- Password reset with a 6-digit code ----
+const CODE_TTL_MS = 15 * 60 * 1000;
+const MAX_CODE_ATTEMPTS = 5;
+const SENT = 'If an account exists for this email, we’ve sent a 6-digit code to it.';
+
+router.post('/forgot-password', async (req, res) => {
+  const email = normEmail(req.body.email);
+  if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Please enter a valid email address.' });
+  // Without an email server, codes are only shown during development.
+  if (!mailConfigured && !IS_DEV) return res.status(503).json({ error: 'Password reset by email is not set up.' });
+  const user = await User.findOne({ email });
+  // Same answer whether or not the account exists.
+  if (!user || user.status === 'suspended') return res.json({ message: SENT });
+
+  const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+  user.resetCodeHash = await hashPassword(code);
+  user.resetCodeExpires = new Date(Date.now() + CODE_TTL_MS);
+  user.resetAttempts = 0;
+  await user.save();
+
+  if (mailConfigured) {
+    try {
+      await sendResetCode({ to: user.email, name: user.name, code });
+      return res.json({ message: SENT });
+    } catch (e) {
+      console.error(`[mail] Could not send the reset code to ${user.email}: ${e.message}`);
+      return res.status(502).json({ error: 'We couldn’t send the email right now. Please try again in a moment.' });
+    }
+  }
+  // Development only (checked above): no email server configured, so show the code instead.
+  console.log(`[auth] Password reset code for ${user.email}: ${code} (valid 15 minutes; set SMTP_* in backend/.env to email it)`);
+  res.json({ message: SENT, devCode: code });
+});
+
+router.post('/reset-password', async (req, res) => {
+  const email = normEmail(req.body.email);
+  const code = String(req.body.code || '').replace(/\D/g, '');
+  const { password } = req.body;
+  if (code.length !== 6) return res.status(400).json({ error: 'Enter the 6-digit code from the email.' });
+  const pwErr = passwordProblem(password);
+  if (pwErr) return res.status(400).json({ error: pwErr });
+
+  const user = await User.findOne({ email });
+  if (!user || !user.resetCodeHash) return res.status(400).json({ error: 'That code is incorrect or has expired. Request a new one.' });
+  if (!user.resetCodeExpires || user.resetCodeExpires.getTime() < Date.now()) {
+    return res.status(400).json({ error: 'This code has expired. Request a new one.' });
+  }
+  if (user.resetAttempts >= MAX_CODE_ATTEMPTS) return res.status(429).json({ error: 'Too many wrong codes. Request a new one.' });
+
+  if (!(await checkPassword(code, user.resetCodeHash))) {
+    user.resetAttempts += 1;
+    await user.save();
+    const left = MAX_CODE_ATTEMPTS - user.resetAttempts;
+    return res.status(400).json({
+      error: left > 0 ? `That code is incorrect. ${left} ${left === 1 ? 'try' : 'tries'} left.` : 'Too many wrong codes. Request a new one.',
+    });
+  }
+  if (user.status === 'suspended') return res.status(403).json({ error: SUSPENDED });
+
+  user.passwordHash = await hashPassword(password);
+  user.resetCodeHash = null;
+  user.resetCodeExpires = null;
+  user.resetAttempts = 0;
+  user.tokenVersion = (user.tokenVersion || 0) + 1;
+  user.lastLoginAt = new Date();
+  await user.save();
+  failures.delete(email);
+  res.json(session(user));
+});
+
+// First Google sign-in: the ticket proves the Google identity; this adds role and city.
+router.post('/complete-profile', async (req, res) => {
+  const google = verifyTicket(req.body.ticket);
+  if (!google) return res.status(401).json({ error: 'Your Google sign-in expired. Please continue with Google again.' });
+  const email = String(google.email || '').toLowerCase();
+  const name = trimStr(req.body.name, 80) || trimStr(google.name, 80);
   const phone = trimStr(req.body.phone, 30);
   const { role = 'customer', city = 'islamabad' } = req.body;
   if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'This Google account has no email address.' });
-  if (name.length < 2) return res.status(400).json({ error: 'Please enter your full name.' });
-  if (!PUBLIC_ROLES.includes(role)) return res.status(400).json({ error: 'Please choose a valid account type.' });
-  if (!cityById(city)) return res.status(400).json({ error: 'Please choose your city.' });
-  if (findByEmail(email)) return res.status(409).json({ error: 'An account with this email already exists.' });
-  const user = newProfile({ uid: req.firebase.uid, name, email, phone, role, city });
-  user.lastLoginAt = user.createdAt;
-  db.data.users.push(user);
-  db.save();
-  res.status(201).json({ user: publicUser(user) });
+  const err = profileProblem({ name, role, city });
+  if (err) return res.status(400).json({ error: err });
+
+  // Finished in another tab already, or the email signed up meanwhile: link and sign in.
+  const existing = await User.findOne({ $or: [{ googleId: google.googleId }, { email }] });
+  if (existing) {
+    if (existing.status === 'suspended') return res.status(403).json({ error: SUSPENDED });
+    if (!existing.googleId) existing.googleId = google.googleId;
+    existing.lastLoginAt = new Date();
+    await existing.save();
+    return res.json(session(existing));
+  }
+  try {
+    const user = await createUser({ name, email, phone, role, city, googleId: google.googleId });
+    res.status(201).json(session(user));
+  } catch (e) {
+    if (isDuplicate(e)) return res.status(409).json({ error: EXISTS });
+    throw e;
+  }
 });
 
 module.exports = router;

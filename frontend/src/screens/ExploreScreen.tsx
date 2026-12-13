@@ -1,25 +1,35 @@
 import { Ionicons } from '@expo/vector-icons';
+import { useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useState } from 'react';
-import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { FlowerCard } from '@/components/flowers';
 import { Gutter, Page, Sheet } from '@/components/layout';
-import { Button, Chip, EmptyState, ErrorState, FadeIn, Input, Loading, Pill, T, Tap } from '@/components/ui';
-import { useAuth } from '@/context/AuthContext';
+import { Animated, Pop, presets, Rise } from '@/components/motion';
+import { ChipRow } from '@/components/pickers';
+import { Button, Chip, EmptyState, ErrorState, Input, Loading, Pill, T, Tap } from '@/components/ui';
 import { useFetch } from '@/hooks/useFetch';
+import { prefetchImages } from '@/lib/cache';
 import { COLOR_SWATCH, DIFFICULTY_LABEL, SPACE_META, SUN_META } from '@/lib/constants';
 import type { FlowerSummary } from '@/lib/types';
-import { colors, space } from '@/theme';
+import { colors, fonts, space } from '@/theme';
 
-const CATEGORIES = ['All', 'Garden flowers', 'Indoor plants', 'Fresh bouquets', 'Bulb', 'Climber'];
+const CATEGORIES = ['All', 'Garden flowers', 'Indoor plants', 'Fresh bouquets', 'Bulb', 'Climber'] as const;
+type Category = (typeof CATEGORIES)[number];
+const isCategory = (c?: string): c is Category => !!c && (CATEGORIES as readonly string[]).includes(c);
 
 type Filters = { sunlight?: string; difficulty?: string; space?: string; color?: string; petSafe?: boolean; fragrant?: boolean; inSeason?: boolean };
 
 export default function ExploreScreen() {
   const { width } = useWindowDimensions();
-  const { user } = useAuth();
+  // Home's category shortcuts open this tab with ?category=…&t=… (t makes repeat taps count).
+  const params = useLocalSearchParams<{ category?: string; t?: string }>();
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
-  const [category, setCategory] = useState('All');
+  const [category, setCategory] = useState<Category>(isCategory(params.category) ? params.category : 'All');
+
+  useEffect(() => {
+    if (isCategory(params.category)) setCategory(params.category);
+  }, [params.category, params.t]);
   const [filters, setFilters] = useState<Filters>({});
   const [draft, setDraft] = useState<Filters>({});
   const [sheet, setSheet] = useState(false);
@@ -52,6 +62,11 @@ export default function ExploreScreen() {
   const activeCount = Object.values(filters).filter(Boolean).length;
   const cardW = (width - space.gutter * 2 - 14) / 2;
 
+  // Warm the photos of the first rows (expo-image memory + disk) as soon as a list arrives.
+  useEffect(() => {
+    if (data) prefetchImages(data.flowers.slice(0, 16).map((f) => f.image));
+  }, [data]);
+
   const toggle = <K extends keyof Filters>(k: K, v: Filters[K]) => setDraft((d) => ({ ...d, [k]: d[k] === v ? undefined : v }));
 
   return (
@@ -59,7 +74,7 @@ export default function ExploreScreen() {
       <Gutter>
         <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between' }}>
           <View style={{ flex: 1 }}>
-            <T variant="eyebrow" style={{ color: colors.forestSoft }}>The flower library</T>
+            <T variant="eyebrow">The flower library</T>
             <T variant="display" style={{ marginTop: 6, fontSize: 34, lineHeight: 40 }}>
               Find your next{'\n'}favorite.
             </T>
@@ -68,7 +83,7 @@ export default function ExploreScreen() {
             </T>
           </View>
           <View style={styles.greenWorldPill}>
-            <Ionicons name="leaf-outline" size={12} color={colors.forest} />
+            <Ionicons name="leaf-outline" size={13} color={colors.forest} />
             <Text style={styles.greenWorldText}>Your green world</Text>
           </View>
         </View>
@@ -84,7 +99,7 @@ export default function ExploreScreen() {
             value={search}
             onChangeText={setSearch}
             returnKeyType="search"
-            right={search ? <Ionicons name="close-circle" size={18} color={colors.faint} onPress={() => setSearch('')} /> : undefined}
+            right={search ? <Ionicons name="close-circle" size={19} color={colors.muted} onPress={() => setSearch('')} accessibilityLabel="Clear search" hitSlop={10} /> : undefined}
           />
           <Tap
             onPress={() => {
@@ -93,45 +108,51 @@ export default function ExploreScreen() {
             }}
             style={[styles.filterBtn, activeCount > 0 && { backgroundColor: colors.forest, borderColor: colors.forest }]}
             scaleTo={0.92}
+            accessibilityRole="button"
+            accessibilityLabel={activeCount ? `Filters, ${activeCount} active` : 'Filters'}
           >
             <Ionicons name="options-outline" size={20} color={activeCount ? colors.white : colors.forest} />
             {activeCount > 0 && (
-              <View style={styles.badge}>
-                <T style={{ fontSize: 10, color: colors.forest, fontFamily: 'DMSans_700Bold' }}>{activeCount}</T>
-              </View>
+              <Animated.View entering={presets.enter} exiting={presets.exit} style={styles.badge}>
+                <Pop trigger={activeCount}>
+                  <Text style={styles.badgeText}>{activeCount}</Text>
+                </Pop>
+              </Animated.View>
             )}
           </Tap>
         </Gutter>
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.gutter, gap: 8, paddingTop: 14 }}>
-          {CATEGORIES.map((c) => (
-            <Chip key={c} label={c} active={category === c} onPress={() => setCategory(c)} />
-          ))}
-        </ScrollView>
+        <ChipRow options={CATEGORIES} value={category} onChange={setCategory} style={{ marginTop: 10 }} />
       </View>
 
       <Gutter style={{ marginTop: 8 }}>
         {data && (
           <View style={styles.countRow}>
-            <T variant="caption">{data.total} {data.total === 1 ? 'flower' : 'flowers'}</T>
+            <Text style={styles.count}>
+              <Text style={styles.countNum}>{data.total}</Text> {data.total === 1 ? 'flower' : 'flowers'}
+            </Text>
             {activeCount > 0 && (
-              <Tap onPress={() => setFilters({})} haptic={false}>
-                <Pill label="Clear filters" icon="close" bg={colors.blush} fg={colors.forest} />
-              </Tap>
+              <Animated.View entering={presets.enter} exiting={presets.exit}>
+                <Tap onPress={() => setFilters({})} haptic={false} accessibilityRole="button" accessibilityLabel="Clear filters">
+                  <Pill label="Clear filters" icon="close" bg={colors.blush} fg={colors.forest} />
+                </Tap>
+              </Animated.View>
             )}
           </View>
         )}
         {loading && !data ? (
-          <Loading />
+          <Loading variant="grid" count={4} />
         ) : error ? (
           <ErrorState message={error} onRetry={refresh} />
         ) : data && data.flowers.length === 0 ? (
           <EmptyState icon="search-outline" title="Nothing matched" text="Try a different name or clear some filters." action="Clear all" onAction={() => { setFilters({}); setSearch(''); setCategory('All'); }} />
         ) : (
           <View style={styles.grid}>
+            {/* Keyed by slug: cards that stay in the results keep their place (no replay);
+                new ones rise in (first 8 staggered). */}
             {data?.flowers.map((f, i) => (
-              <FadeIn key={f.slug} delay={Math.min(i, 8) * 40}>
+              <Rise key={f.slug} index={i}>
                 <FlowerCard flower={f} width={cardW} arch={i % 4 === 1} />
-              </FadeIn>
+              </Rise>
             ))}
           </View>
         )}
@@ -195,9 +216,25 @@ function FilterGroup({ title, children }: { title: string; children: React.React
 }
 
 const styles = StyleSheet.create({
-  filterBtn: { width: 54, height: 54, borderRadius: 16, borderWidth: 1.2, borderColor: colors.line, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
-  badge: { position: 'absolute', top: 8, right: 8, width: 16, height: 16, borderRadius: 8, backgroundColor: colors.sage, alignItems: 'center', justifyContent: 'center' },
+  filterBtn: { width: 54, height: 54, borderRadius: 16, borderWidth: 1.2, borderColor: colors.lineStrong, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  badge: {
+    position: 'absolute',
+    top: 5,
+    right: 5,
+    minWidth: 19,
+    height: 19,
+    paddingHorizontal: 4,
+    borderRadius: 10,
+    backgroundColor: colors.sage,
+    borderWidth: 1.5,
+    borderColor: colors.forest,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  badgeText: { fontFamily: fonts.bold, fontSize: 12, lineHeight: 14, color: colors.forest, includeFontPadding: false },
   countRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14, minHeight: 28 },
+  count: { fontFamily: fonts.regular, fontSize: 14, color: colors.muted },
+  countNum: { fontFamily: fonts.semibold, color: colors.ink, fontVariant: ['tabular-nums'] },
   grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 22 },
   greenWorldPill: {
     flexDirection: 'row',
@@ -210,5 +247,5 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: colors.sage,
   },
-  greenWorldText: { fontFamily: 'DMSans_500Medium', fontSize: 11, color: colors.forest },
+  greenWorldText: { fontFamily: fonts.semibold, fontSize: 12.5, color: colors.forest },
 });

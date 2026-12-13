@@ -50,6 +50,8 @@ export interface User {
   favorites: string[];
   createdAt: string;
   lastLoginAt?: string;
+  // False for accounts created with Google until they set a password.
+  hasPassword?: boolean;
 }
 
 export interface FlowerSummary {

@@ -1,40 +1,28 @@
-// Tiny JSON-file datastore. Everything lives in memory and is flushed to disk
-// atomically after each mutation, which is plenty for sample data and testing.
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
-const { DB_FILE } = require('./config');
-const { buildSeed } = require('./data/seedUsers');
+// MongoDB connection (mongoose). Local development uses the MongoDB that `npm start`
+// runs on port 27017; set MONGODB_URI in backend/.env for Atlas or an installed server.
+const mongoose = require('mongoose');
+const { MONGODB_URI } = require('./config');
 
-let state = null;
+const RETRY_MS = 3000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// Never print the password part of a connection string.
+const safeUri = (uri) => uri.replace(/\/\/([^@/]+)@/, '//***@');
 
-function load() {
-  if (state) return state;
-  if (fs.existsSync(DB_FILE)) {
-    state = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-  } else {
-    state = buildSeed();
-    save();
-    console.log('[db] Created new database with demo accounts at', DB_FILE);
+async function connect({ retries = Infinity } = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await mongoose.connect(MONGODB_URI, { serverSelectionTimeoutMS: 5000 });
+      if (attempt > 1) console.log('[db] Connected to MongoDB.');
+      return mongoose.connection;
+    } catch (e) {
+      if (attempt >= retries) throw e;
+      if (attempt === 1 || attempt % 10 === 0) {
+        console.error(`[db] Can't reach MongoDB at ${safeUri(MONGODB_URI)} (${e.message.split('\n')[0]}).`);
+        console.error('[db] Start everything with "npm start" from the project folder, or set MONGODB_URI in backend/.env. Retrying…');
+      }
+      await sleep(RETRY_MS);
+    }
   }
-  state.users ||= [];
-  delete state.resetCodes; // replaced by Firebase password reset emails
-  return state;
 }
 
-function save() {
-  fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
-  const tmp = DB_FILE + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
-  fs.renameSync(tmp, DB_FILE);
-}
-
-const newId = () => crypto.randomUUID();
-
-module.exports = {
-  get data() {
-    return load();
-  },
-  save,
-  newId,
-};
+module.exports = { connect, mongoose, safeUri };

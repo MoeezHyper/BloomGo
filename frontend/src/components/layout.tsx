@@ -1,9 +1,11 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
-import { ReactNode } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, ScrollViewProps, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
+import { ReactNode, useEffect, useRef, useState } from 'react';
+import { Keyboard, KeyboardAvoidingView, Modal, Platform, Pressable, RefreshControl, ScrollView, type ScrollViewInstance, ScrollViewProps, StyleProp, StyleSheet, TextInput, View, ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, radius, space, TAB_BAR_SPACE } from '@/theme';
+import { Easing, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { Animated, EASE_OUT, useReducedMotion } from './motion';
 import { IconButton, T, Tap } from './ui';
 
 type IconName = keyof typeof Ionicons.glyphMap;
@@ -30,17 +32,55 @@ export function Page({
   overlay?: ReactNode;
 }) {
   const insets = useSafeAreaInsets();
+  const scrollRef = useRef<ScrollViewInstance>(null);
+  const offset = useRef(0);
+  const [kb, setKb] = useState(0);
+  const kbTop = useRef(0);
+  // Android draws edge to edge, so the window doesn't shrink for the keyboard:
+  // add room below the content and lift the focused field above the keyboard.
+  useEffect(() => {
+    if (!keyboard || Platform.OS !== 'android') return;
+    const show = Keyboard.addListener('keyboardDidShow', (e) => {
+      kbTop.current = e.endCoordinates.screenY;
+      setKb(e.endCoordinates.height);
+    });
+    const hide = Keyboard.addListener('keyboardDidHide', () => setKb(0));
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, [keyboard]);
+  useEffect(() => {
+    if (!kb) return;
+    // Runs once the extra bottom room is laid out, so the scroll isn't clamped.
+    const t = setTimeout(() => {
+      // measure() gives screen coordinates, the same space as the keyboard's screenY.
+      TextInput.State.currentlyFocusedInput()?.measure((_x, _y, _w, h, _px, y) => {
+        // Leave room for the field's border and the hint or counter under it.
+        const over = y + Math.min(h, 140) + 56 - kbTop.current;
+        if (over > 0) scrollRef.current?.scrollTo({ y: offset.current + over, animated: true });
+      });
+    }, 80);
+    return () => clearTimeout(t);
+  }, [kb]);
   const scroll = (
     <ScrollView
+      ref={scrollRef}
       style={{ flex: 1, backgroundColor: colors.bg }}
       contentContainerStyle={[
         { paddingTop: edgeTop ? insets.top + 8 : 0, paddingBottom: (tabBar ? TAB_BAR_SPACE : 32) + insets.bottom },
         contentStyle,
+        kb > 0 && { paddingBottom: kb + 32 },
       ]}
       showsVerticalScrollIndicator={false}
       keyboardShouldPersistTaps="handled"
       refreshControl={onRefresh ? <RefreshControl refreshing={!!refreshing} onRefresh={onRefresh} tintColor={colors.forest} colors={[colors.forest]} progressViewOffset={insets.top} /> : undefined}
+      scrollEventThrottle={16}
       {...rest}
+      onScroll={(e) => {
+        offset.current = e.nativeEvent.contentOffset.y;
+        rest.onScroll?.(e);
+      }}
     >
       {children}
     </ScrollView>
@@ -82,26 +122,62 @@ export function TopBar({ title, right, onBack, light }: { title?: string; right?
   );
 }
 
-// Bottom sheet built on Modal.
+// Bottom sheet built on Modal. Opening: the backdrop fades in and the sheet glides up 48px.
+// Closing: the reverse, quicker (180ms), then the Modal is hidden. The content shown while
+// closing is the last content from while it was open, so callers can clear their state in
+// onClose without the sheet emptying mid-animation. Reduce motion: appears and disappears.
+const SHEET_OPEN_MS = 300;
+const SHEET_CLOSE_MS = 180;
+const EASE_IN = Easing.in(Easing.quad);
+
 export function Sheet({ visible, onClose, title, children, footer }: { visible: boolean; onClose: () => void; title?: string; children: ReactNode; footer?: ReactNode }) {
   const insets = useSafeAreaInsets();
+  const reduced = useReducedMotion();
+  const [mounted, setMounted] = useState(visible);
+  const p = useSharedValue(0);
+  const shown = useRef({ title, children, footer });
+  if (visible) shown.current = { title, children, footer };
+
+  useEffect(() => {
+    if (visible) {
+      setMounted(true);
+      p.value = reduced ? 1 : withTiming(1, { duration: SHEET_OPEN_MS, easing: EASE_OUT });
+      return;
+    }
+    if (reduced) {
+      p.value = 0;
+      setMounted(false);
+      return;
+    }
+    p.value = withTiming(0, { duration: SHEET_CLOSE_MS, easing: EASE_IN });
+    const t = setTimeout(() => setMounted(false), SHEET_CLOSE_MS);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, reduced]);
+
+  const backdrop = useAnimatedStyle(() => ({ opacity: p.value }));
+  const sheet = useAnimatedStyle(() => ({ opacity: Math.min(1, p.value * 1.6), transform: [{ translateY: (1 - p.value) * 48 }] }));
+  const c = shown.current;
+  if (!mounted && !visible) return null;
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
+    <Modal visible transparent animationType="none" onRequestClose={onClose} statusBarTranslucent navigationBarTranslucent>
       <View style={{ flex: 1, justifyContent: 'flex-end' }}>
-        <Pressable style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(15,30,20,0.4)' }]} onPress={onClose} />
-        <View style={[styles.sheet, { paddingBottom: insets.bottom + 16 }]}>
+        <Animated.View style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(12,26,17,0.45)' }, backdrop]}>
+          <Pressable style={StyleSheet.absoluteFill} onPress={visible ? onClose : undefined} accessibilityLabel="Close" />
+        </Animated.View>
+        <Animated.View pointerEvents={visible ? 'auto' : 'none'} style={[styles.sheet, { paddingBottom: insets.bottom + 16 }, sheet]}>
           <View style={styles.grabber} />
-          {title && (
+          {c.title && (
             <View style={styles.sheetHead}>
-              <T variant="heading">{title}</T>
+              <T variant="heading">{c.title}</T>
               <IconButton icon="close" size={38} onPress={onClose} />
             </View>
           )}
           <ScrollView style={{ maxHeight: 520 }} contentContainerStyle={{ paddingHorizontal: space.gutter, paddingBottom: 8 }} showsVerticalScrollIndicator={false}>
-            {children}
+            {c.children}
           </ScrollView>
-          {footer && <View style={{ paddingHorizontal: space.gutter, paddingTop: 12 }}>{footer}</View>}
-        </View>
+          {c.footer && <View style={{ paddingHorizontal: space.gutter, paddingTop: 12 }}>{c.footer}</View>}
+        </Animated.View>
       </View>
     </Modal>
   );

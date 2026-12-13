@@ -1,92 +1,159 @@
 # Smart Home Gardening and Decoration System
 
-A React Native (Expo) Android app with a Node.js API and Firebase Authentication. This build covers the first three modules:
+A React Native (Expo) Android app with a Node.js API and a MongoDB database. Home owners get flower advice for their city and season, book gardeners, plan ceremony decor and send bouquets; gardeners and decorators manage the work that comes to them; an admin looks after accounts. The app has its own secure sign-in (bcrypt passwords, signed JWT session tokens, emailed reset codes, Google sign-in).
+
+## Modules
 
 | # | Module | What's included |
 |---|--------|-----------------|
-| 1 | **User & Role Management** | Firebase email/password and **Google** sign-in for 4 roles: home owner, gardener and decorator sign up in the app; admins are seeded or promoted by another admin · profile and saved addresses · garden profile · separate screens for each role · password reset by email · change password · admin suspension (disables the Firebase account) |
+| 1 | **Account and Roles** | Email/password and **Google** sign-in for 4 roles: home owner, gardener and decorator sign up in the app; admins are seeded or promoted by another admin · profile and saved addresses · garden profile · professional profile (skills, rate, days, service areas) · separate screens for each role · password reset with a 6-digit emailed code · change password · admin user management and suspension (ends the user's sessions) |
 | 2 | **Flower Knowledge Base** | 39-flower catalogue · care guides, precautions and common problems · search and filters · favourites · "Flora" care chatbot |
-| 3 | **Seasonal Recommender** | In-season flowers · city and climate matching (16 Pakistani cities) · live weather tips (Open-Meteo) · space and sunlight suitability · 12-month seasonal calendar |
+| 3 | **Seasonal Recommender** | In-season flowers · city and climate matching (16 Pakistani cities, 4 climate zones) · live weather tips (Open-Meteo) · space and sunlight suitability · 12-month seasonal calendar |
+| 4 | **Garden Service Booking** | 8 garden services · choose a gardener or "any available gardener" nearby · 2-hour time slots up to 3 weeks ahead (no double booking) · address, garden size, notes and photos · line-by-line price estimate (size, extras, visit fee, 10% weekday discount) · gardener accepts, declines, starts and completes visits · reschedule or cancel until 12 hours before · activity timeline |
+| 5 | **Ceremony Decor Planner** | Six-step planner for mehndi, nikah, baraat, walima, engagement, birthday, anniversary and corporate events · 9 decor themes scored for the event, budget, season and venue · stage, entrance, aisle, ceiling, centrepiece, photo booth and petal choices · flower, petal, garland and cost estimate with saving ideas · inspiration photos · request a decorator, who quotes or declines, then marks the event complete |
+| 6 | **Bouquet & Gift Builder** | 9 ready-made bouquets by occasion · build your own (flowers and colours, greenery, wrapping, ribbon, size) with a live preview and price · save favourite designs · checkout with greeting card, recipient, address, delivery date and time window, surprise option and gift add-ons · order tracking (placed, preparing, out for delivery, delivered) · change delivery, edit the card, cancel or reorder · decorators act as florists and move orders forward |
+
+All prices are in Pakistani rupees (for example Rs 4,500). The default city everywhere is Islamabad.
 
 ```
 .
-├── backend/            Express API (JSON-file database, Firebase Admin verifies sign-ins)
-│   ├── public/images/  Flower & hero photos served to the app
-│   └── src/            routes/, services/ (recommender, weather, chatbot, authSync), data/
-├── frontend/           Expo SDK 58 app (expo-router, TypeScript, Firebase JS SDK)
-│   └── src/            app/ (screens by route), components/, screens/, context/, lib/
-├── scripts/dev.js      Starts emulator + Firebase + API + Expo with one command
-└── firebase.json       Firebase Auth Emulator settings
+├── backend/              Express API + MongoDB (Mongoose)
+│   ├── public/images/    Flower and hero photos served to the app
+│   ├── uploads/          Photos people upload (served at /uploads, git-ignored)
+│   └── src/
+│       ├── routes/       auth, googleAuth, profile, admin, flowers, seasonal, chat, bookings, decor, gifts
+│       ├── models/       User, Booking, DecorPlan, DecorRequest, GiftOrder, GiftDesign
+│       ├── services/     recommender, seasons, weather, chatbot, bookings, decorCatalog, decorPlanner, giftsCatalog, mailer, tokens
+│       ├── middleware/   auth (JWT check, roles), upload (Multer)
+│       ├── data/         flowers, cities, demo users and seed/ (demo bookings, plans, orders)
+│       └── scripts/      localMongo (local database), reset (npm run reset-db)
+├── frontend/             Expo SDK 58 app (Expo Router, TypeScript)
+│   └── src/              app/ (one file per screen), components/, screens/, context/, hooks/, lib/
+├── scripts/dev.js        Starts emulator + MongoDB + API + Expo with one command
+└── .mongo-data/          Local database files (created on first run, git-ignored)
 ```
 
-## Getting started
+## Setting up on a new PC
 
-Prerequisites: Node.js 20+, Android Studio with at least one emulator (AVD).
+1. **Install the tools**
+   - **Node.js 20.19 or newer** (the 22 LTS installer from [nodejs.org](https://nodejs.org) is a good choice). Check with `node -v`.
+   - **Git** from [git-scm.com](https://git-scm.com).
+   - **Android Studio** from [developer.android.com/studio](https://developer.android.com/studio). On first launch let it install the Android SDK. Then open **Device Manager → Create virtual device**, pick **Pixel 7a**, choose the **API 35** system image (download it if asked) and finish. Start it once from Device Manager to check it boots, then close it.
+   - MongoDB does **not** need to be installed (see [Database](#database-mongodb)).
+2. **Get the code**: `git clone <repo-url>` and `cd` into the folder (or copy the project folder over).
+3. **Install packages** from the project folder: `npm install`. This installs the root, `backend/` and `frontend/` packages in one go.
+4. **Create `backend/.env`**: copy `backend/.env.example` to `backend/.env` (PowerShell: `Copy-Item backend/.env.example backend/.env`, bash: `cp backend/.env.example backend/.env`). Every setting is optional for local use; fill in SMTP and Google keys when you want real emails and real Google sign-in (see below). If you have a `.env` from the old PC, copy that instead.
+5. **Start everything**: `npm start` (or double-click `Start_Server.bat`). The first run downloads MongoDB once and installs Expo Go on the emulator, so give it a few minutes.
+6. Sign in with a [demo account](#demo-accounts).
+
+If `npm start` can't find the Android SDK, set `ANDROID_HOME` to the SDK folder (on Windows the default is `%LOCALAPPDATA%\Android\Sdk`) and open a new terminal.
+
+## Running the app
 
 ```bash
-npm i        # installs root (incl. Firebase tools), backend and frontend
 npm start    # (or: npm run dev, or double-click Start_Server.bat)
 ```
 
 `npm start` will:
 1. Use a connected device, or boot your first Android emulator (to pick one: `$env:AVD="Pixel_7a"; npm start` in PowerShell, or `AVD=Pixel_7a npm start` in bash).
-2. Start the **Firebase Auth Emulator** — real Firebase Authentication running locally, no Firebase account or keys needed. Skipped when a real project is configured (see below).
-3. Start the API on port 4000 (restarts when you edit `backend/src`).
+2. Start a **local MongoDB** on port 27017 with its data in `.mongo-data/`. The first run downloads the MongoDB server once (a few hundred MB, cached afterwards) and says so in the terminal. Skipped when `MONGODB_URI` is set in `backend/.env` or a MongoDB is already running on 27017.
+3. Start the API on port 4000 (restarts when you edit `backend/src`). On an empty database it creates the demo accounts and demo data for every module.
 4. Run `expo start --android`, which installs **Expo Go** on the emulator the first time and opens the app.
 
-Press **Ctrl+C** to stop. Accounts created in the emulator are saved to `.firebase-emulator/` and reloaded next time. `Stop_Server.bat` force-stops anything still running.
+Press **Ctrl+C** to stop. `Stop_Server.bat` force-stops anything still running on ports 4000, 8081 and 27017.
 
 ### Other scripts
 
 | Command | Purpose |
 |---|---|
-| `npm run backend` | API only (set `FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099` to use a running emulator) |
+| `npm run backend` | API only (needs a MongoDB: run `node backend/src/scripts/localMongo.js`, or set `MONGODB_URI`) |
 | `npm run frontend` | Expo only |
 | `npm run emulator` | Boot the Android emulator only |
-| `npm run reset-db` | Wipe local data and emulator accounts, re-seed demo accounts (stop the app first) |
+| `npm run reset-db` | Wipe the database and uploaded photos, then restore the demo data. Works while the app is running (everyone signs in again) |
 | `npm run typecheck` | TypeScript check of the app |
 
 ## Demo accounts
 
-| Role | Email | Password |
-|---|---|---|
-| Home owner | sara@demo.com | Demo12 |
-| Gardener | ali@demo.com | Demo12 |
-| Decorator | hina@demo.com | Demo12 |
-| Admin | admin@shgds.app | Admin1 |
+| Role | Name | Email | Password |
+|---|---|---|---|
+| Home owner | Sara Ahmed | sara@demo.com | Demo12 |
+| Gardener | Ali Raza | ali@demo.com | Demo12 |
+| Decorator | Hina Malik | hina@demo.com | Demo12 |
+| Admin | System Admin | admin@shgds.app | Admin1 |
 
-The login screen has one-tap buttons for each account. They're created in Firebase automatically when the API starts. New passwords need at least 6 characters, with letters and numbers.
+Also: usman@demo.com and ayesha@demo.com (home owners), bilal@demo.com (gardener) and zara@demo.com (decorator, suspended), all with `Demo12`. Everyone is in Islamabad. On the Sign-in screen, **Use a demo account** opens a list of the main accounts; tap one to sign in.
 
-## Authentication (Firebase)
+The demo data is ready to show every module:
+- **Sara** has a garden profile, favourite flowers and a default address; garden visits with Ali (one confirmed, one waiting for Ali, one completed, one cancelled); two decor plans (her Mehndi, already quoted by Hina, and a Walima with no decorator yet); bouquet orders (upcoming, delivered and cancelled) and a saved bouquet design.
+- **Ali** sees Sara's request plus Ayesha's open "any gardener" lawn request.
+- **Hina** sees decor requests (Usman's Nikah waiting for a quote, Sara's accepted Mehndi, Ayesha's declined birthday) and bouquet orders to prepare, including one due today.
 
-- The app signs in, resets and changes passwords with the **Firebase JS SDK**. Sessions persist across app restarts.
-- Every API request carries the user's **Firebase ID token**, verified by the backend with **Firebase Admin**. Profiles and roles live in the app database, linked by Firebase `uid`.
-- Registration goes through the API (`POST /api/auth/register`), which creates the Firebase account itself — so roles and the password rule can't be bypassed (no self-registering as admin).
-- Suspending a user disables their Firebase account and revokes their sessions.
-- **Continue with Google** opens Google's sign-in page in the browser; the API completes the OAuth exchange (the client secret stays on the server) and the app signs in to Firebase with the Google credential. This works in Expo Go — no native build or SHA-1 needed. A first-time Google user picks their role and city on a *Finish setting up your account* screen. With the local emulator, a test account picker stands in for Google.
-- On Android, Expo Go may land on its own home screen after the browser closes — reopen the app and sign-in completes (the API holds the result for 5 minutes).
-- **Password reset:** Firebase emails a secure link. With the local emulator no real email is sent: the "Check your inbox" screen shows a *Local test mode* form that applies the emailed code, and the emulator UI at http://127.0.0.1:4040/auth lists accounts.
+New passwords need at least 6 characters, with letters and numbers (no maximum length).
 
-### Using a real Firebase project (real reset emails)
+## Database (MongoDB)
 
-1. In the [Firebase console](https://console.firebase.google.com) create a project, open **Authentication → Sign-in method** and enable **Email/Password**.
-2. **Project settings → Your apps → Add app → Web**, then copy `frontend/.env.example` to `frontend/.env` and fill in the values.
-3. **Project settings → Service accounts → Generate new private key**, save it as `backend/service-account.json`, and copy `backend/.env.example` to `backend/.env`.
-4. **Google sign-in:** Authentication → Sign-in method → **Google** → Enable → Save. Open **Web SDK configuration** on that screen and copy the **Web client ID** and **Web client secret** into `backend/.env` (`GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`). Then in [Google Cloud console → APIs & Services → Credentials](https://console.cloud.google.com/apis/credentials), open that Web client and add `http://localhost:4000/api/auth/google/callback` under **Authorized redirect URIs**.
-5. `npm start` — with `frontend/.env` present it uses the real project instead of the emulator. Demo accounts are created in the project on first start.
+- **Local by default:** nothing to install or configure. `npm start` runs a real MongoDB server (via `mongodb-memory-server`) that saves to `.mongo-data/`, so data survives restarts.
+- **MongoDB Atlas or an installed MongoDB:** set `MONGODB_URI` in `backend/.env` (see `backend/.env.example`), e.g. `mongodb+srv://USER:PASSWORD@cluster0.xxxxx.mongodb.net/smart_home_gardening`. In Atlas, allow your IP under **Network Access**. `npm start` then skips the local database.
+- Collections: `users` (with embedded addresses, garden profile, professional profile and favourites), `bookings`, `decorplans`, `decorrequests`, `giftorders` and `giftdesigns`. Flowers, cities, services, decor themes and bouquet templates are fixed reference data in the code (`backend/src/data/` and `backend/src/services/`).
+- Models live in `backend/src/models/`. Demo data is seeded by `backend/src/data/seed/` only when a collection is empty, so restarts never duplicate it.
+- `npm run reset-db` drops the database and uploaded photos and seeds everything again.
+
+## Authentication
+
+- Passwords are hashed with **bcrypt**. Signing in returns a **JWT** (valid 30 days) that the app keeps in **SecureStore** and sends as `Authorization: Bearer …`.
+- The signing key comes from `JWT_SECRET` in `backend/.env`; without it a random key is generated once and saved in `backend/data/.jwt-secret` (git-ignored), so sessions survive restarts.
+- Changing or resetting a password, or an admin suspending the account, ends all existing sessions. Changing the password keeps the current device signed in.
+- Registration can't create admins. Sign-in is limited to 10 failed attempts per email per 15 minutes.
+- If the API can't be reached, a signed-in user stays signed in with the last known profile.
+
+### Password reset codes and email (SMTP)
+
+"Forgot password?" sends a **6-digit code** valid for 15 minutes (5 tries). The answer is the same whether or not the email has an account. Entering the code with a new password signs the person straight back in.
+
+- **Without SMTP settings (development):** no email is sent. The code is printed in the API console and shown in the app in a clearly labelled *Development only* note. With `NODE_ENV=production` (set it on any shared deployment) this shortcut is off and password reset needs SMTP.
+- **To send real emails**, add to `backend/.env`:
+
+  ```
+  SMTP_HOST=smtp.gmail.com
+  SMTP_PORT=587
+  SMTP_USER=you@gmail.com
+  SMTP_PASS=your-app-password
+  MAIL_FROM="Smart Home Gardening <you@gmail.com>"
+  ```
+
+  For Gmail, turn on 2-Step Verification and create an **App Password** (Google Account → Security → App passwords); your normal Gmail password won't work. Any other SMTP provider works too. Restart `npm start` after editing `.env`.
+
+### Google sign-in
+
+**Continue with Google** opens Google's sign-in page in the browser. The API exchanges the code (the client secret stays on the server), verifies Google's ID token itself, and either signs the person in (linking an existing account with the same email) or, for a first-time Google user, asks for role and city on a *Finish setting up your account* screen. It works in Expo Go, with no native build or SHA-1 needed.
+
+Set it up in the [Google Cloud Console](https://console.cloud.google.com):
+1. Create (or pick) a project. Under **APIs & Services → OAuth consent screen**, choose *External*, fill in the app name and your email, and add yourself as a test user while the app is in testing.
+2. **APIs & Services → Credentials → Create credentials → OAuth client ID**, type **Web application**.
+3. Under **Authorized redirect URIs** add `http://localhost:4000/api/auth/google/callback`.
+4. Copy the client ID and secret into `backend/.env` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, then restart.
+
+Without these settings, `npm start` turns on a **local test page** that stands in for Google (pick a sample account or type any email; admin accounts are refused), so the whole flow can be tried offline. It needs `GOOGLE_LOCAL_TEST=1`, which `npm start` sets, and is always off with `NODE_ENV=production`. On Android, Expo Go may land on its own home screen after the browser closes: reopen the app and sign-in completes (the API holds the result for 5 minutes).
 
 ## Notes
 
-- App data is stored in `backend/data/db.json` (created on first run, git-ignored).
-- `dev.js` runs `adb reverse` for ports 4000, 8081 and 9099, so the app (emulator or USB phone) reaches everything at `localhost`. If that fails it falls back to the emulator's host address `10.0.2.2`.
+- `dev.js` runs `adb reverse` for ports 4000 and 8081, so the app (emulator or USB phone) reaches everything at `localhost`. If that fails it falls back to the emulator's host address `10.0.2.2`.
 - To use another API port: `$env:PORT="5000"; npm start` (PowerShell) or `PORT=5000 npm start` (bash).
+- To point the app at another server (for example a phone on the same Wi-Fi), set `EXPO_PUBLIC_API_URL` in `frontend/.env` (see `frontend/.env.example`).
+- Uploaded photos (garden photos for bookings, inspiration photos for decor plans) are saved in `backend/uploads/` with **Multer** (JPEG, PNG, WebP or HEIC, up to 6 MB each) and served at `/uploads/…`.
 - Weather comes from [Open-Meteo](https://open-meteo.com) (free, no key). When offline, the app falls back to climate averages.
 - Flower photos are from Wikimedia Commons (CC licences), via Wikipedia.
 
 ## Troubleshooting
 
 - **"Can't reach the server"**: check that the `[api]` lines appear in the terminal and that port 4000 is free.
-- **"Can't reach the sign-in server"**: the Firebase emulator isn't running — start the app with `npm start`.
+- **`[db] Can't reach MongoDB`**: the database isn't running. Start everything with `npm start`, or check `MONGODB_URI` in `backend/.env` (for Atlas, also check Network Access).
+- **First start seems stuck at "Starting local MongoDB"**: it is downloading MongoDB once; wait for it to finish. If the download fails, check your internet connection and run `npm start` again.
+- **"MongoDB did not start" / port 27017 in use**: another program owns the port. Stop it, or set `MONGODB_URI` to that server.
+- **Demo data looks wrong or half used**: run `npm run reset-db` to restore it.
+- **Reset code never arrives**: without SMTP settings, codes are only shown in the app and the API console. With Gmail, make sure `SMTP_PASS` is an App Password and check Spam.
+- **Google sign-in shows "redirect_uri_mismatch"**: add `http://localhost:4000/api/auth/google/callback` to the OAuth client's authorized redirect URIs.
 - **"API already running — reusing it" but things look wrong**: an old API from a previous run is still alive. Run `Stop_Server.bat` and start again.
-- **Emulator not found**: set `ANDROID_HOME` to your SDK path (default on Windows: `%LOCALAPPDATA%\Android\Sdk`).
+- **Emulator not found**: set `ANDROID_HOME` to your SDK path (default on Windows: `%LOCALAPPDATA%\Android\Sdk`), and make sure an AVD exists in Android Studio's Device Manager.
+- **`npm install` fails**: check `node -v` is 20.19 or newer, delete the `node_modules` folders and run `npm install` again.
 - **Stale bundle**: `cd frontend && npx expo start -c` clears Metro's cache.

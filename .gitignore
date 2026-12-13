@@ -1,12 +1,11 @@
 node_modules/
 backend/data/
+backend/data/.jwt-secret
+backend/uploads/
+.mongo-data/
 .expo/
 *.log
 .DS_Store
 .env
 .env*.local
 .idea/
-.firebase-emulator/
-firebase-debug.log
-ui-debug.log
-backend/service-account*.json

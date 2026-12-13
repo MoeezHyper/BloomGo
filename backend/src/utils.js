@@ -2,13 +2,13 @@ const ROLES = ['customer', 'gardener', 'decorator', 'admin'];
 const PUBLIC_ROLES = ['customer', 'gardener', 'decorator'];
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
+// The user as the app sees it (no password hash, reset codes or session data).
 function publicUser(u) {
   if (!u) return null;
-  const { passwordHash, ...rest } = u;
-  return rest;
+  return typeof u.toPublic === 'function' ? u.toPublic() : u;
 }
 
-// At least 6 characters (Firebase's minimum), mixing letters and numbers.
+// At least 6 characters mixing letters and numbers. No maximum length.
 function passwordProblem(pw) {
   if (typeof pw !== 'string' || pw.length < 6) return 'Password must be at least 6 characters.';
   if (!/[A-Za-z]/.test(pw) || !/\d/.test(pw)) return 'Password must include letters and numbers.';

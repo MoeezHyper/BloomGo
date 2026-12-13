@@ -1,19 +1,33 @@
-// Deletes the local database (and the Firebase emulator's saved accounts) so demo
-// data is re-seeded on next start. Accounts in a real Firebase project are not touched.
+// npm run reset-db: wipes the database and uploaded photos, then re-creates the demo
+// data. Safe while the app is running; everyone just needs to sign in again.
 const fs = require('fs');
 const path = require('path');
-const { DB_FILE } = require('../config');
+const { UPLOAD_DIR } = require('../config');
+const db = require('../db');
+const { seedAll } = require('../data/seed');
 
-const EMULATOR_DATA = path.join(__dirname, '..', '..', '..', '.firebase-emulator');
+// Register every model so its indexes are rebuilt after the drop.
+const MODELS_DIR = path.join(__dirname, '..', 'models');
+for (const f of fs.readdirSync(MODELS_DIR)) if (f.endsWith('.js')) require(path.join(MODELS_DIR, f));
 
-if (fs.existsSync(DB_FILE)) {
-  fs.unlinkSync(DB_FILE);
-  console.log('Database removed. Demo data will be re-created on next start.');
-} else {
-  console.log('No database file found — nothing to reset.');
+async function main() {
+  const conn = await db.connect({ retries: 3 });
+  await conn.dropDatabase();
+  console.log(`Database "${conn.name}" cleared.`);
+
+  if (fs.existsSync(UPLOAD_DIR)) {
+    for (const f of fs.readdirSync(UPLOAD_DIR)) fs.rmSync(path.join(UPLOAD_DIR, f), { recursive: true, force: true });
+    console.log('Uploaded photos removed.');
+  }
+
+  await conn.syncIndexes();
+  await seedAll();
+  console.log('Demo data restored. Demo logins: sara@demo.com / ali@demo.com / hina@demo.com (Demo12), admin@shgds.app (Admin1)');
+  await db.mongoose.disconnect();
 }
 
-if (fs.existsSync(EMULATOR_DATA)) {
-  fs.rmSync(EMULATOR_DATA, { recursive: true, force: true });
-  console.log('Firebase emulator accounts removed.');
-}
+main().catch(async (e) => {
+  console.error(`Reset failed: ${e.message}`);
+  await db.mongoose.disconnect().catch(() => {});
+  process.exit(1);
+});

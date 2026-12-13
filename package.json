@@ -14,9 +14,6 @@
     "reset-db": "npm run reset --prefix backend"
   },
   "engines": {
-    "node": ">=20"
-  },
-  "devDependencies": {
-    "firebase-tools": "^15.34.2"
+    "node": ">=20.19"
   }
 }

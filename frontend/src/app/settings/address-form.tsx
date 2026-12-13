@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { Switch, View } from 'react-native';
 import { Gutter, Page, TopBar } from '@/components/layout';
 import { CityField } from '@/components/pickers';
+import { Rise } from '@/components/motion';
 import { Button, Chip, Input, T } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
@@ -61,14 +62,18 @@ export default function AddressForm() {
           <CityField value={form.city} onChange={(v) => set('city', v)} />
           <Input label="Notes for visitors (optional)" icon="chatbox-outline" placeholder="Gate code, landmark, parking…" value={form.notes} onChangeText={(v) => set('notes', v)} multiline />
         </View>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 20, padding: 16, backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.line }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 20, padding: 16, backgroundColor: colors.surface, borderRadius: 16, borderWidth: 1, borderColor: colors.line }}>
           <View style={{ flex: 1 }}>
             <T variant="bodyStrong">Use as default</T>
             <T variant="caption">Pre-selected for bookings and deliveries</T>
           </View>
-          <Switch value={form.isDefault} onValueChange={(v) => set('isDefault', v)} trackColor={{ true: colors.forestSoft, false: colors.line }} thumbColor={form.isDefault ? colors.forest : '#fff'} />
+          <Switch value={form.isDefault} onValueChange={(v) => set('isDefault', v)} trackColor={{ true: colors.forestSoft, false: colors.lineStrong }} thumbColor={form.isDefault ? colors.forest : colors.white} accessibilityLabel="Use as default address" />
         </View>
-        {error && <T variant="caption" color={colors.danger} style={{ marginTop: 12 }}>{error}</T>}
+        {error && (
+          <Rise key={error} distance={6}>
+            <T variant="label" color={colors.danger} style={{ marginTop: 12 }}>{error}</T>
+          </Rise>
+        )}
         <Button title={existing ? 'Save address' : 'Add address'} onPress={save} loading={saving} style={{ marginTop: 24 }} />
       </Gutter>
     </Page>
