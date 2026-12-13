@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Smart Home Gardening and Decoration System",
+    "name": "Smart Home Gardening",
     "slug": "smart-home-gardening",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -11,7 +11,7 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#1F3D2B",
+        "backgroundColor": "#163824",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
@@ -33,9 +33,9 @@
         "expo-splash-screen",
         {
           "image": "./assets/splash-icon.png",
-          "imageWidth": 160,
+          "imageWidth": 200,
           "resizeMode": "contain",
-          "backgroundColor": "#1F3D2B"
+          "backgroundColor": "#163824"
         }
       ],
       [

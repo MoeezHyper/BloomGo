@@ -4,9 +4,11 @@ import { useFonts } from 'expo-font';
 import { Stack } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
 import { StatusBar } from 'expo-status-bar';
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
+import { View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { screenTransitions } from '@/components/motion';
+import { StartupSplash } from '@/components/StartupSplash';
 import { AuthProvider, useAuth } from '@/context/AuthContext';
 import { ToastProvider } from '@/context/ToastContext';
 import { colors } from '@/theme';
@@ -36,15 +38,27 @@ export default function RootLayout() {
 }
 
 function RootNavigator({ fontsLoaded }: { fontsLoaded: boolean }) {
-  const { user, ready } = useAuth();
-  const loaded = fontsLoaded && ready;
+  const { ready } = useAuth();
+  const [showIntro, setShowIntro] = useState(true);
 
+  // The native splash only covers font loading; the animated startup screen
+  // (same background and mark position) takes over from there until the session is restored.
   useEffect(() => {
-    if (loaded) SplashScreen.hideAsync().catch(() => {});
-  }, [loaded]);
+    if (fontsLoaded) SplashScreen.hideAsync().catch(() => {});
+  }, [fontsLoaded]);
 
-  if (!loaded) return null;
+  if (!fontsLoaded) return null;
 
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      {ready ? <AppStack /> : null}
+      {showIntro ? <StartupSplash ready={ready} onDone={() => setShowIntro(false)} /> : null}
+    </View>
+  );
+}
+
+function AppStack() {
+  const { user } = useAuth();
   const role = user?.role;
   const isPro = role === 'gardener' || role === 'decorator';
 

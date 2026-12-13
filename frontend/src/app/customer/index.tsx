@@ -1,3 +1,4 @@
+import { BrandMark } from '@/components/BrandMark';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
@@ -116,7 +117,7 @@ export default function CustomerHome() {
         <Gutter style={styles.brandHeader}>
           <View style={styles.logoRow}>
             <View style={styles.logoCircle}>
-              <Ionicons name="leaf" size={17} color={colors.white} />
+              <BrandMark size={40} scale={1.25} />
             </View>
             <View>
               <Text style={styles.brandLogo}>Smart Home Gardening</Text>
@@ -423,7 +424,7 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   logoRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  logoCircle: { width: 30, height: 30, borderRadius: 15, backgroundColor: colors.forest, alignItems: 'center', justifyContent: 'center' },
+  logoCircle: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.forest, alignItems: 'center', justifyContent: 'center' },
   brandLogo: { fontFamily: fonts.serif, fontSize: 18, color: colors.ink, letterSpacing: -0.3, lineHeight: 22 },
   brandLogoSub: { fontFamily: fonts.semibold, fontSize: 12, lineHeight: 15, letterSpacing: 1.1, color: colors.forestSoft, textTransform: 'uppercase' },
   avatarBorder: { borderWidth: 1.5, borderColor: colors.forest, borderRadius: 24, padding: 2 },

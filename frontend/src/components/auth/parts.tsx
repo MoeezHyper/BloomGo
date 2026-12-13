@@ -3,6 +3,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { ReactNode, useEffect } from 'react';
 import { Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
 import { useAnimatedStyle, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
+import { BrandMark } from '@/components/BrandMark';
 import { Animated, EASE_OUT, Rise, useReducedMotion } from '@/components/motion';
 import { colors, fonts, motion, space } from '@/theme';
 
@@ -10,12 +11,12 @@ export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 export const PASSWORD_RULE = 'Use at least 6 characters, with letters and numbers.';
 export const passwordOk = (pw: string) => pw.length >= 6 && /\d/.test(pw) && /[A-Za-z]/.test(pw);
 
-// Brand lockup: leaf mark and name on one line.
+// Brand lockup: the arch-and-bloom mark and name on one line.
 export function Wordmark({ light }: { light?: boolean }) {
   const c = light ? colors.white : colors.forest;
   return (
     <View style={styles.wordmark} accessibilityRole="header" accessibilityLabel="Smart Home Gardening">
-      <Ionicons name="leaf" size={16} color={light ? colors.white : colors.forestSoft} />
+      <BrandMark size={24} scale={1.3} color={c} />
       <Text style={[styles.wordmarkText, { color: c }]}>Smart Home Gardening</Text>
     </View>
   );
