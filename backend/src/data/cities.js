@@ -23,6 +23,7 @@ const CITIES = [
   { id: 'swat', name: 'Swat', province: 'Khyber Pakhtunkhwa', lat: 34.7717, lon: 72.3601, zone: 'foothills', temps: [7, 9, 14, 19, 24, 28, 28, 27, 24, 19, 13, 9] },
   { id: 'murree', name: 'Murree', province: 'Punjab', lat: 33.907, lon: 73.3943, zone: 'highland', temps: [3, 4, 8, 13, 18, 21, 20, 19, 17, 13, 9, 5] },
   { id: 'gilgit', name: 'Gilgit', province: 'Gilgit-Baltistan', lat: 35.9208, lon: 74.3144, zone: 'highland', temps: [2, 5, 11, 16, 21, 26, 28, 27, 22, 15, 8, 3] },
+  { id: 'skardu', name: 'Skardu', province: 'Gilgit-Baltistan', lat: 35.2971, lon: 75.6333, zone: 'highland', temps: [-3, 0, 6, 12, 17, 22, 25, 24, 19, 12, 5, 0] },
   { id: 'gwadar', name: 'Gwadar', province: 'Balochistan', lat: 25.1216, lon: 62.3254, zone: 'coastal', temps: [19, 20, 23, 27, 30, 31, 30, 29, 28, 27, 24, 21] },
 ];
 

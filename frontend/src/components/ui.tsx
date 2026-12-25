@@ -1,7 +1,8 @@
 // Core building blocks shared across every screen.
 import { Ionicons } from '@expo/vector-icons';
 import { Image, type ImageProps } from 'expo-image';
-import { ComponentRef, ReactNode, Ref, useState } from 'react';
+import { useRouter } from 'expo-router';
+import { ComponentRef, ReactNode, Ref, useCallback, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -17,9 +18,10 @@ import {
   View,
   ViewStyle,
 } from 'react-native';
-import { imageUrl } from '@/lib/api';
+import { useAutoGrow } from '@/hooks/useAutoGrow';
+import { imageUrl, largeImageUrl } from '@/lib/api';
 import { colors, fonts, radius, softShadow } from '@/theme';
-import { Fade, PressableScale, Rise, SkeletonList, type SkeletonVariant } from './motion';
+import { Fade, hoverProps, type HoverKind, PressableScale, Rise, SkeletonList, type SkeletonVariant } from './motion';
 
 type IconName = keyof typeof Ionicons.glyphMap;
 
@@ -71,6 +73,8 @@ const btnColors: Record<ButtonKind, { bg: string; fg: string; border?: string }>
 // Disabled buttons use solid colours instead of fading the whole control: muted on surfaceAlt
 // (5.25:1) on light surfaces; a translucent white fill with onDarkMuted text on photos/forest.
 const onDarkKinds: ButtonKind[] = ['light', 'outlineLight'];
+// Hover feedback on the web (see HoverKind in motion.tsx).
+const btnHover: Record<ButtonKind, HoverKind> = { primary: 'solid', secondary: 'solid', light: 'solid', danger: 'solid', outline: 'clear', ghost: 'clear', outlineLight: 'clearLight' };
 const disabledColors = (kind: ButtonKind, c: { bg: string; fg: string; border?: string }) =>
   onDarkKinds.includes(kind)
     ? { bg: 'rgba(255,255,255,0.18)', fg: colors.onDarkMuted, border: 'rgba(255,255,255,0.4)', opacity: 1 }
@@ -102,6 +106,7 @@ export function Button({
     <Tap
       onPress={onPress}
       disabled={disabled || loading}
+      hover={btnHover[kind]}
       accessibilityRole="button"
       accessibilityLabel={title}
       accessibilityState={{ disabled: !!(disabled || loading), busy: !!loading }}
@@ -112,14 +117,16 @@ export function Button({
         style,
       ]}
     >
-      {loading ? (
-        <ActivityIndicator color={c.fg} />
-      ) : (
-        <>
-          {icon && <Ionicons name={icon} size={small ? 16 : 18} color={c.fg} />}
-          <Text style={[styles.btnText, small && { fontSize: 14.5 }, { color: c.fg }]} numberOfLines={1}>{title}</Text>
-          {iconRight && <Ionicons name={iconRight} size={small ? 15 : 17} color={c.fg} />}
-        </>
+      {/* While loading the label stays (invisible) so the button keeps its size: no jump. */}
+      <View style={[styles.btnInner, loading && { opacity: 0 }]}>
+        {!!icon && <Ionicons name={icon} size={small ? 16 : 18} color={c.fg} />}
+        <Text style={[styles.btnText, small && { fontSize: 14.5 }, { color: c.fg }]} numberOfLines={1}>{title}</Text>
+        {!!iconRight && <Ionicons name={iconRight} size={small ? 15 : 17} color={c.fg} />}
+      </View>
+      {loading && (
+        <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]}>
+          <ActivityIndicator color={c.fg} />
+        </View>
       )}
     </Tap>
   );
@@ -135,6 +142,7 @@ export function IconButton({
   style,
   bordered = true,
   accessibilityLabel,
+  disabled,
 }: {
   icon: IconName;
   onPress?: () => void;
@@ -144,20 +152,26 @@ export function IconButton({
   style?: StyleProp<ViewStyle>;
   bordered?: boolean;
   accessibilityLabel?: string;
+  // Announced as unavailable, no hover or press feedback, and a faint icon.
+  disabled?: boolean;
 }) {
   return (
     <Tap
       onPress={onPress}
+      disabled={disabled}
       scaleTo={0.9}
       accessibilityRole="button"
-      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled: !!disabled }}
+      // Every icon-only button needs a name; the icon's own name is a last resort ("receipt").
+      accessibilityLabel={accessibilityLabel ?? icon.replace(/-(outline|sharp)$/, '').replace(/-/g, ' ')}
       style={[
         { width: size, height: size, borderRadius: size / 2, backgroundColor: bg, alignItems: 'center', justifyContent: 'center' },
         bordered && { borderWidth: 1, borderColor: colors.line },
+        disabled && { opacity: 0.55 },
         style,
       ]}
     >
-      <Ionicons name={icon} size={size * 0.45} color={color} />
+      <Ionicons name={icon} size={size * 0.45} color={disabled ? colors.faint : color} />
     </Tap>
   );
 }
@@ -177,22 +191,34 @@ export function Input({
 }: TextInputProps & { label?: string; icon?: IconName; error?: string | null; secure?: boolean; right?: ReactNode; inputStyle?: StyleProp<ViewStyle>; pill?: boolean; ref?: Ref<ComponentRef<typeof TextInput>> }) {
   const [focused, setFocused] = useState(false);
   const [hidden, setHidden] = useState(!!secure);
+  // Multi-line fields grow with their text on every platform (browsers need help to).
+  const field = useRef<ComponentRef<typeof TextInput>>(null);
+  useAutoGrow(field, rest.value, { enabled: !!rest.multiline, min: 72, max: 220 });
+  const setField = useCallback(
+    (node: ComponentRef<typeof TextInput> | null) => {
+      field.current = node;
+      if (typeof ref === 'function') ref(node);
+      else if (ref) ref.current = node;
+    },
+    [ref]
+  );
   return (
     <View style={style}>
-      {label && <T variant="label" style={{ marginBottom: 8 }}>{label}</T>}
+      {!!label && <T variant="label" style={{ marginBottom: 8 }}>{label}</T>}
       <View
+        {...hoverProps(error || rest.editable === false ? 'none' : 'field')}
         style={[
           styles.input,
           pill && { borderRadius: radius.pill, height: 48, paddingHorizontal: 18 },
           focused && styles.inputFocused,
           !!error && { borderColor: colors.danger },
-          rest.multiline && { height: undefined, minHeight: 104, alignItems: 'flex-start', paddingVertical: 14 },
+          rest.multiline && { height: 'auto', minHeight: 104, alignItems: 'flex-start', paddingVertical: 14 },
           inputStyle,
         ]}
       >
-        {icon && <Ionicons name={icon} size={19} color={focused ? colors.forest : colors.muted} style={rest.multiline ? { marginTop: 2 } : undefined} />}
+        {!!icon && <Ionicons name={icon} size={19} color={focused ? colors.forest : colors.muted} style={rest.multiline ? { marginTop: 2 } : undefined} />}
         <TextInput
-          ref={ref}
+          ref={setField}
           placeholderTextColor={colors.placeholder}
           accessibilityLabel={label}
           {...rest}
@@ -205,7 +231,13 @@ export function Input({
             setFocused(false);
             rest.onBlur?.(e);
           }}
-          style={[styles.inputText, rest.multiline && { textAlignVertical: 'top', alignSelf: 'stretch', minHeight: 72 }]}
+          style={[
+            styles.inputText,
+            rest.multiline && { textAlignVertical: 'top', alignSelf: 'stretch', minHeight: 72 },
+            // Browsers draw their own focus rectangle inside the rounded field; the wrapper's
+            // focused border already shows focus.
+            Platform.OS === 'web' && ({ outlineStyle: 'none' } as object),
+          ]}
         />
         {secure && (
           <Pressable
@@ -253,14 +285,19 @@ export function Chip({
     <Tap
       onPress={onPress}
       scaleTo={0.94}
+      hover={onPress ? 'chip' : 'none'}
+      accessibilityRole={onPress ? 'button' : 'text'}
+      accessibilityLabel={label}
+      // Announced as "selected" on Android/iOS and as aria-pressed in browsers (see webAria).
+      accessibilityState={{ selected: !!active }}
       style={[
         styles.chip,
         { backgroundColor: active ? activeBg : colors.surface, borderColor: active ? activeBg : colors.lineStrong },
         style,
       ]}
     >
-      {swatch && <View style={[styles.swatch, { backgroundColor: swatch }]} />}
-      {icon && <Ionicons name={icon} size={15} color={active ? activeFg : colors.text} />}
+      {!!swatch && <View style={[styles.swatch, { backgroundColor: swatch }]} />}
+      {!!icon && <Ionicons name={icon} size={15} color={active ? activeFg : colors.text} />}
       <Text style={[styles.chipText, { color: active ? activeFg : colors.text }, active && { fontFamily: fonts.semibold }]} numberOfLines={1}>{label}</Text>
     </Tap>
   );
@@ -270,7 +307,7 @@ export function Chip({
 export function Pill({ label, icon, bg = colors.sageSoft, fg = colors.forest, style }: { label: string; icon?: IconName; bg?: string; fg?: string; style?: StyleProp<ViewStyle> }) {
   return (
     <View style={[styles.pill, { backgroundColor: bg }, style]}>
-      {icon && <Ionicons name={icon} size={12} color={fg} />}
+      {!!icon && <Ionicons name={icon} size={12} color={fg} />}
       <Text style={[styles.pillText, { color: fg }]}>{label}</Text>
     </View>
   );
@@ -280,7 +317,7 @@ export function Pill({ label, icon, bg = colors.sageSoft, fg = colors.forest, st
 export function Card({ children, style, onPress, padded = true }: { children: ReactNode; style?: StyleProp<ViewStyle>; onPress?: () => void; padded?: boolean }) {
   const s = [styles.card, padded && { padding: 18 }, style];
   return onPress ? (
-    <Tap onPress={onPress} style={s} scaleTo={0.98}>
+    <Tap onPress={onPress} style={s} scaleTo={0.98} hover="lift" accessibilityRole="button">
       {children}
     </Tap>
   ) : (
@@ -293,11 +330,18 @@ export function SectionHeader({ eyebrow, title, action, onAction, style }: { eye
   return (
     <View style={[{ flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', marginBottom: 14 }, style]}>
       <View style={{ flex: 1 }}>
-        {eyebrow && <T variant="eyebrow" style={{ marginBottom: 6 }}>{eyebrow}</T>}
+        {!!eyebrow && <T variant="eyebrow" style={{ marginBottom: 6 }}>{eyebrow}</T>}
         <T variant="heading">{title}</T>
       </View>
       {action && (
-        <Pressable onPress={onAction} hitSlop={10} style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingBottom: 3 }}>
+        <Pressable
+          onPress={onAction}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={action}
+          {...hoverProps('clear')}
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 3, paddingHorizontal: 6, marginRight: -6, borderRadius: 8 }}
+        >
           <Text style={{ fontFamily: fonts.medium, fontSize: 14, color: colors.forest }}>{action}</Text>
           <Ionicons name="arrow-forward" size={15} color={colors.forest} style={{ transform: [{ rotate: '-45deg' }] }} />
         </Pressable>
@@ -333,9 +377,10 @@ export function FadeIn({ children, delay = 0, style, distance = 12, skip }: { ch
 // ---------- Remote image with caching defaults ----------
 // <Img src={flower.image} style={{ width: 120, height: 120, borderRadius: 16 }} />
 // src: relative API path ("/images/...", "/uploads/...") or full URL; or pass `source` as usual.
+// large: the 1920px version of a flower or garden photo, for banners and full-width heroes.
 // Defaults: cachePolicy "memory-disk", 200 ms cross-fade, contentFit "cover", recyclingKey = url.
-export function Img({ src, source, cachePolicy = 'memory-disk', transition = 200, contentFit = 'cover', ...rest }: ImageProps & { src?: string | null }) {
-  const uri = src !== undefined ? imageUrl(src) : undefined;
+export function Img({ src, large, source, cachePolicy = 'memory-disk', transition = 200, contentFit = 'cover', ...rest }: ImageProps & { src?: string | null; large?: boolean }) {
+  const uri = src !== undefined ? (large ? largeImageUrl(src) : imageUrl(src)) : undefined;
   return (
     <Image
       {...rest}
@@ -357,28 +402,68 @@ export function Loading({ label, variant, count }: { label?: string; variant?: S
     return (
       <Fade delay={80} style={{ paddingVertical: 56, alignItems: 'center', gap: 14 }}>
         <ActivityIndicator color={colors.forest} size="large" />
-        {label && <T variant="label" color={colors.muted}>{label}</T>}
+        {!!label && <T variant="label" color={colors.muted}>{label}</T>}
       </Fade>
     );
   }
   return <SkeletonList variant={variant ?? 'cards'} count={count} style={{ paddingTop: 4 }} />;
 }
 
-export function EmptyState({ icon = 'leaf-outline', title, text, action, onAction }: { icon?: IconName; title: string; text?: string; action?: string; onAction?: () => void }) {
+export function EmptyState({ icon = 'leaf-outline', title, text, action, onAction, actionIcon, secondary, onSecondary }: { icon?: IconName; title: string; text?: string; action?: string; onAction?: () => void; actionIcon?: IconName; secondary?: string; onSecondary?: () => void }) {
   return (
-    <Rise style={{ alignItems: 'center', paddingVertical: 40, paddingHorizontal: 24 }}>
-      <View style={{ width: 72, height: 72, borderRadius: 36, backgroundColor: colors.sageSoft, alignItems: 'center', justifyContent: 'center', marginBottom: 16 }}>
+    <Rise style={styles.empty}>
+      <View style={styles.emptyIcon}>
         <Ionicons name={icon} size={30} color={colors.forest} />
       </View>
       <T variant="heading" center>{title}</T>
-      {text && <T variant="body" center color={colors.muted} style={{ marginTop: 6 }}>{text}</T>}
-      {action && <Button title={action} onPress={onAction} small style={{ marginTop: 18 }} />}
+      {!!text && <T variant="body" center color={colors.muted} style={{ marginTop: 6, maxWidth: 440 }}>{text}</T>}
+      {(!!action || !!secondary) && (
+        <View style={styles.emptyActions}>
+          {!!secondary && <Button title={secondary} onPress={onSecondary} small kind="outline" />}
+          {!!action && <Button title={action} onPress={onAction} small icon={actionIcon} />}
+        </View>
+      )}
     </Rise>
   );
 }
 
-export function ErrorState({ message, onRetry }: { message: string; onRetry?: () => void }) {
-  return <EmptyState icon="cloud-offline-outline" title="Couldn’t load this" text={message} action={onRetry ? 'Try again' : undefined} onAction={onRetry} />;
+// A record that doesn't exist (deleted, or a mistyped / out-of-date link). Retrying can never
+// help, so it offers a way out instead: back to the previous page, or home.
+// <NotFoundState thing="booking" />  ->  "This booking doesn't exist"
+export function NotFoundState({ thing, title, text, action, onAction }: { thing?: string; title?: string; text?: string; action?: string; onAction?: () => void }) {
+  const router = useRouter();
+  const goBack = () => (router.canGoBack() ? router.back() : router.replace('/'));
+  return (
+    <EmptyState
+      icon="search-outline"
+      title={title ?? (thing ? `This ${thing} doesn’t exist` : 'We couldn’t find that')}
+      text={text ?? 'It may have been removed, or the link is old.'}
+      action={action ?? 'Go back'}
+      actionIcon={action ? undefined : 'arrow-back'}
+      onAction={onAction ?? goBack}
+    />
+  );
+}
+
+// Server replies for missing records ("Booking not found.", "This plan could not be found.").
+const NOT_FOUND_RE = /\b(not found|could not be found|couldn[’']t be found|doesn[’']t exist|no longer exists)\b/i;
+
+// Failed load. Network/server problems offer "Try again". A 404 (pass `status` from useFetch's
+// errorStatus, or `notFound`) shows the not-found state instead; replies that say "not found"
+// are recognised even without a status. `thing` names the record: "booking", "decor plan".
+export function ErrorState({ message, onRetry, status, notFound, thing }: { message: string; onRetry?: () => void; status?: number | null; notFound?: boolean; thing?: string }) {
+  if (notFound || status === 404 || ((status == null || status === 400) && NOT_FOUND_RE.test(message))) return <NotFoundState thing={thing} />;
+  const offline = status === 0;
+  return (
+    <EmptyState
+      icon={offline ? 'cloud-offline-outline' : 'alert-circle-outline'}
+      title={offline ? 'Couldn’t connect' : status === 403 ? 'You can’t open this' : 'Couldn’t load this'}
+      text={message}
+      action={onRetry && status !== 403 ? 'Try again' : undefined}
+      actionIcon="refresh"
+      onAction={onRetry}
+    />
+  );
 }
 
 export function Divider({ style }: { style?: StyleProp<ViewStyle> }) {
@@ -396,6 +481,7 @@ const styles = StyleSheet.create({
     gap: 8,
   },
   btnSmall: { height: 42, paddingHorizontal: 16, borderRadius: 12 },
+  btnInner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, flexShrink: 1, minWidth: 0 },
   btnText: { fontFamily: fonts.semibold, fontSize: 16, letterSpacing: 0.1, ...crisp },
   input: {
     height: 54,
@@ -409,7 +495,7 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   inputFocused: { borderColor: colors.forest, backgroundColor: '#FFFFFF' },
-  inputText: { flex: 1, fontFamily: fonts.regular, fontSize: 16, color: colors.ink, paddingVertical: 0, ...crisp },
+  inputText: { minWidth: 0, flex: 1, fontFamily: fonts.regular, fontSize: 16, color: colors.ink, paddingVertical: 0, ...crisp },
   inputError: { flexDirection: 'row', alignItems: 'flex-start', gap: 6, marginTop: 6 },
   chip: {
     height: 38,
@@ -425,4 +511,8 @@ const styles = StyleSheet.create({
   pill: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, alignSelf: 'flex-start' },
   pillText: { fontFamily: fonts.semibold, fontSize: 12.5, letterSpacing: 0.1, ...crisp },
   card: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, ...softShadow },
+  empty: { alignItems: 'center', paddingVertical: 40, paddingHorizontal: 24 },
+  // A soft halo around the icon: sage disc inside a paler ring.
+  emptyIcon: { width: 84, height: 84, borderRadius: 42, backgroundColor: colors.sage, borderWidth: 8, borderColor: colors.sageSoft, alignItems: 'center', justifyContent: 'center', marginBottom: 18 },
+  emptyActions: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 10, marginTop: 18 },
 });

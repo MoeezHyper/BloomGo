@@ -1,6 +1,6 @@
 // Step two of account recovery: the 6-digit code from the email plus a new password.
 // Without an email server (development) the API returns the code, shown in a labelled note.
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ComponentRef, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Keyboard, StyleSheet, Text, TextInput, View } from 'react-native';
 import { AuthShell } from '@/components/AuthShell';
@@ -10,7 +10,7 @@ import { Crossfade, Pop, Rise } from '@/components/motion';
 import { Button, Input } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
-import { homeFor } from '@/lib/constants';
+import { afterSignIn } from '@/lib/navigation';
 import { colors, fonts, motion, radius, space } from '@/theme';
 
 const RESEND_SECONDS = 60;
@@ -46,6 +46,7 @@ export default function ResetPassword() {
   const clear = (k: keyof Errors) => errors[k] && setErrors((e) => ({ ...e, [k]: undefined }));
 
   async function save() {
+    if (saving) return;
     const e: Errors = {};
     if (!/^\d{6}$/.test(code)) e.code = 'Enter the 6-digit code from the email.';
     if (!passwordOk(password)) e.password = 'Password must be at least 6 characters with letters and numbers.';
@@ -57,7 +58,7 @@ export default function ResetPassword() {
     try {
       const user = await resetPassword(email, code, password);
       toast('Password updated. You’re signed in.');
-      router.replace(homeFor(user.role));
+      router.replace(afterSignIn(user) as any);
     } catch (err: any) {
       setErrors({ form: err.message });
     } finally {
@@ -81,8 +82,11 @@ export default function ResetPassword() {
     }
   }
 
+  // Opened without an email (typed or bookmarked address): start from the email step.
+  if (!email) return <Redirect href="/forgot-password" />;
+
   return (
-    <AuthShell title="Check your email." subtitle={`If an account exists for ${email}, we’ve sent it a 6-digit code. It expires in 15 minutes.`}>
+    <AuthShell title="Check your email." subtitle={`If an account exists for ${email}, we’ve sent it a 6\u2060-\u2060digit code. It expires in 15 minutes.`}>
       {!!devCode && (
         <Rise delay={200} distance={8} style={styles.dev}>
           <View style={{ flex: 1 }}>

@@ -10,6 +10,8 @@ const ICONS: Record<string, IconName> = {
   rain: 'rainy-outline',
   snow: 'snow-outline',
   storm: 'thunderstorm-outline',
+  night: 'moon-outline',
+  'partly-night': 'cloudy-night-outline',
 };
 
 export const weatherIcon = (icon: string): IconName => ICONS[icon] ?? 'partly-sunny-outline';

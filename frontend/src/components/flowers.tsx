@@ -1,9 +1,8 @@
 // Flower-specific presentation components.
 import { Ionicons } from '@expo/vector-icons';
-import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
 import { memo, useEffect } from 'react';
-import { StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import { Platform, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
 import { useAnimatedProps, useSharedValue, withTiming } from 'react-native-reanimated';
 import Svg, { Circle } from 'react-native-svg';
 import { useAuth } from '@/context/AuthContext';
@@ -11,19 +10,39 @@ import { useToast } from '@/context/ToastContext';
 import { prefetch } from '@/lib/cache';
 import { MONTHS, SUN_META } from '@/lib/constants';
 import type { FlowerSummary, Pick } from '@/lib/types';
-import { colors, fonts, radius, shadow } from '@/theme';
+import { useContentWidth } from '@/hooks/useWide';
+import { colors, fonts, radius, shadow, space } from '@/theme';
 import { Animated, EASE_OUT, Pop, useReducedMotion } from './motion';
 import { Img, Pill, T, Tap } from './ui';
 
 const AnimatedCircle = Animated.createAnimatedComponent(Circle);
 
+const GRID_GAP = 14;
+
+// Card width for flower grids. Phones keep two columns across the screen. In a browser the
+// cards are sized from the content column (beside the sidebar on wide screens), so a desktop
+// window gets three or four columns instead of two photos stretched to the full width.
+export function useFlowerGrid(maxCols = 4) {
+  const width = useContentWidth();
+  if (Platform.OS !== 'web') {
+    return { cols: 2, cardW: (width - space.gutter * 2 - GRID_GAP) / 2, gridStyle: styles.gridNative };
+  }
+  const avail = width - space.gutter * 2;
+  const cols = Math.min(maxCols, avail >= 780 ? 4 : avail >= 560 ? 3 : 2);
+  // Rounded down so sub-pixel widths never push the last card onto the next row.
+  const cardW = Math.floor((avail - GRID_GAP * (cols - 1)) / cols);
+  return { cols, cardW, gridStyle: styles.gridWeb };
+}
+
 // Warms the flower detail cache on press-in so the page opens with data already there.
-const warmFlower = (slug: string, city?: string) => prefetch(`/flowers/${slug}`, city ? { city } : undefined);
+const warmFlower = (slug: string, city?: string, space?: string) => prefetch(`/flowers/${slug}`, { city, space });
 
 export function HeartButton({ slug, size = 36, style }: { slug: string; size?: number; style?: StyleProp<ViewStyle> }) {
   const { user, toggleFavorite } = useAuth();
   const toast = useToast();
   const active = !!user?.favorites.includes(slug);
+  // Admins browse the library to moderate it and have no favourites page, so no heart for them.
+  if (user?.role === 'admin') return null;
   return (
     <Tap
       scaleTo={0.86}
@@ -58,21 +77,30 @@ export const FlowerCard = memo(function FlowerCard({ flower, width, arch, style 
   const router = useRouter();
   const h = width * 1.25;
   const badgeLabel = flower.inSeason
-    ? 'Seasonal favorite'
+    ? 'Seasonal favourite'
     : flower.fragrant
-    ? 'Florist favorite'
+    ? 'Florist favourite'
     : flower.difficulty === 'easy'
     ? 'Easy to love'
     : null;
 
+  const open = () => router.push(`/flower/${flower.slug}`);
   return (
     <Tap
       onPressIn={() => warmFlower(flower.slug)}
-      onPress={() => router.push(`/flower/${flower.slug}`)}
+      onPress={open}
       style={[{ width }, style]}
       scaleTo={0.97}
-      accessibilityRole="button"
+      // A web "button" renders as <button>, which can't hold the heart button inside it.
+      accessibilityRole={Platform.OS === 'web' ? 'link' : 'button'}
       accessibilityLabel={`${flower.name}, ${flower.category}`}
+      // A link-role div gets no native click from the Enter key, so open it here (not when
+      // Enter lands on the heart inside the card).
+      {...(Platform.OS === 'web' && {
+        onKeyDown: (e: any) => {
+          if (e.nativeEvent.key === 'Enter' && e.target === e.currentTarget) open();
+        },
+      })}
     >
       <View
         style={[
@@ -110,51 +138,6 @@ export const FlowerCard = memo(function FlowerCard({ flower, width, arch, style 
     </Tap>
   );
 });
-
-// Tall editorial card with gradient overlay (used in horizontal carousels).
-export function FeatureCard({
-  title,
-  subtitle,
-  image,
-  width = 240,
-  height = 310,
-  onPress,
-  badge,
-  eyebrow,
-}: {
-  title: string;
-  subtitle?: string;
-  image: string;
-  width?: number;
-  height?: number;
-  onPress?: () => void;
-  badge?: string;
-  eyebrow?: string;
-}) {
-  return (
-    <Tap onPress={onPress} style={[styles.feature, { width, height }]} scaleTo={0.97}>
-      <Img src={image} style={StyleSheet.absoluteFill} transition={250} />
-      <LinearGradient colors={['rgba(10,25,15,0.05)', 'rgba(10,25,15,0.3)', 'rgba(12,32,20,0.9)']} locations={[0, 0.42, 1]} style={StyleSheet.absoluteFill} />
-      {badge && <Pill label={badge} style={{ position: 'absolute', top: 16, left: 16 }} bg="rgba(255,255,255,0.94)" fg={colors.forest} />}
-      <View style={{ position: 'absolute', left: 20, right: 20, bottom: 20 }}>
-        {eyebrow && <Text style={styles.featureEyebrow}>{eyebrow}</Text>}
-        <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 }}>
-          <Text style={[styles.featureTitle, { flex: 1 }]} numberOfLines={2}>
-            {title}
-          </Text>
-          <View style={styles.featureArrow}>
-            <Ionicons name="arrow-forward" size={15} color={colors.forest} style={{ transform: [{ rotate: '-45deg' }] }} />
-          </View>
-        </View>
-        {subtitle && (
-          <Text style={styles.featureSub} numberOfLines={2}>
-            {subtitle}
-          </Text>
-        )}
-      </View>
-    </Tap>
-  );
-}
 
 // Match score ring. The arc draws in on mount (and eases to a new value on change).
 export function MatchRing({ value, size = 52, stroke = 4, light }: { value: number; size?: number; stroke?: number; light?: boolean }) {
@@ -202,18 +185,45 @@ const STATUS = {
   off: { label: 'Off season', bg: colors.surfaceAlt, fg: colors.muted, icon: 'moon-outline' as const },
 };
 
+// Status label for a list planned for another month: "now" and "next month" would be read as today's.
+function statusLabel(status: Pick['status'], month?: number) {
+  if (!month || month === new Date().getMonth() + 1) return STATUS[status].label;
+  if (status === 'blooming') return `In bloom in ${MONTHS[month - 1]}`;
+  if (status === 'sow') return `Sow in ${MONTHS[month - 1]}`;
+  if (status === 'soon') return `Starts in ${MONTHS[month % 12]}`;
+  return STATUS[status].label;
+}
+
+const usableWindow = (w?: string) => !!w && !/not suited/i.test(w);
+// The pet warning the garden profile promises (sent only to people with pets).
+export const petWarning = (pick: Pick) => pick.warnings.find((w) => /toxic to pets/i.test(w));
+
 // Recommendation row with match ring and the reasons behind it.
-export const PickCard = memo(function PickCard({ pick }: { pick: Pick }) {
+// city, month: what the list was made for, so the flower opens for that city and the label names that month.
+// space: the garden space the list was made for, so the flower page shows the same months.
+// style: lets a grid cell stretch the card to the row's height (desktop Seasons grid).
+export const PickCard = memo(function PickCard({ pick, city, month, space, style }: { pick: Pick; city?: string; month?: number; space?: string; style?: StyleProp<ViewStyle> }) {
   const router = useRouter();
   const s = STATUS[pick.status];
+  const label = statusLabel(pick.status, month);
+  // The pet warning always shows, on its own line; one other note fits under it.
+  const pets = petWarning(pick);
+  const note = pick.warnings.find((w) => w !== pets);
+  // "Flowers Oct – Apr · Sow Aug – Sep": the guide's when-to-sow answer without opening the flower.
+  const seasons = [
+    usableWindow(pick.bloomWindow) && `Flowers ${pick.bloomWindow}`,
+    usableWindow(pick.sowWindow) && `Sow ${pick.sowWindow}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
   return (
     <Tap
-      onPressIn={() => warmFlower(pick.slug)}
-      onPress={() => router.push(`/flower/${pick.slug}`)}
-      style={styles.pick}
+      onPressIn={() => warmFlower(pick.slug, city, space)}
+      onPress={() => router.push({ pathname: '/flower/[slug]', params: { slug: pick.slug, ...(city && { city }), ...(space && { space }) } })}
+      style={[styles.pick, style]}
       scaleTo={0.98}
       accessibilityRole="button"
-      accessibilityLabel={`${pick.name}, ${s.label}, ${pick.match}% match`}
+      accessibilityLabel={`${pick.name}, ${label}, ${pick.match}% match${pets ? ', toxic to pets' : ''}`}
     >
       <Img src={pick.image} style={styles.pickImg} />
       <View style={{ flex: 1, gap: 4 }}>
@@ -222,7 +232,7 @@ export const PickCard = memo(function PickCard({ pick }: { pick: Pick }) {
             <T variant="subheading" style={{ fontFamily: fonts.serif, fontSize: 19 }} numberOfLines={1}>
               {pick.name}
             </T>
-            <Pill label={s.label} icon={s.icon} bg={s.bg} fg={s.fg} style={{ marginTop: 4 }} />
+            <Pill label={label} icon={s.icon} bg={s.bg} fg={s.fg} style={{ marginTop: 4 }} />
           </View>
           <MatchRing value={pick.match} size={50} />
         </View>
@@ -234,11 +244,27 @@ export const PickCard = memo(function PickCard({ pick }: { pick: Pick }) {
             </T>
           </View>
         ))}
-        {pick.warnings[0] && (
+        {!!seasons && (
+          <View style={styles.reason}>
+            <Ionicons name="calendar-outline" size={14} color={colors.forest} />
+            <T variant="caption" style={{ flex: 1 }} numberOfLines={2}>
+              {seasons}
+            </T>
+          </View>
+        )}
+        {pets && (
+          <View style={styles.reason}>
+            <Ionicons name="paw" size={14} color={colors.danger} />
+            <T variant="caption" style={{ flex: 1, color: colors.danger, fontFamily: fonts.semibold }} numberOfLines={2}>
+              {pets}
+            </T>
+          </View>
+        )}
+        {note && (
           <View style={styles.reason}>
             <Ionicons name="alert-circle-outline" size={14} color={colors.terracotta} />
-            <T variant="caption" style={{ flex: 1, color: colors.terracotta }} numberOfLines={2}>
-              {pick.warnings[0]}
+            <T variant="caption" style={{ flex: 1, color: colors.terracotta }} numberOfLines={3}>
+              {note}
             </T>
           </View>
         )}
@@ -247,7 +273,7 @@ export const PickCard = memo(function PickCard({ pick }: { pick: Pick }) {
   );
 });
 
-// 12-month strip: bloom months in forest, sowing months in gold.
+// 12-month strip: bloom months in forest, sowing months in gold, split in half when a month is both.
 export function MonthStrip({ bloom, sow, current, compact }: { bloom: number[]; sow: number[]; current?: number; compact?: boolean }) {
   return (
     <View style={{ flexDirection: 'row', gap: compact ? 2 : 4 }}>
@@ -266,8 +292,11 @@ export function MonthStrip({ bloom, sow, current, compact }: { bloom: number[]; 
                 backgroundColor: bg,
                 borderWidth: current === month ? 2 : 0,
                 borderColor: colors.terracotta,
+                overflow: 'hidden',
               }}
-            />
+            >
+              {isBloom && isSow && <View style={styles.sowHalf} />}
+            </View>
             {!compact && (
               <Text style={{ fontFamily: current === month ? fonts.bold : fonts.medium, fontSize: 12, lineHeight: 15, color: current === month ? colors.terracotta : colors.muted }}>
                 {m[0]}
@@ -280,7 +309,8 @@ export function MonthStrip({ bloom, sow, current, compact }: { bloom: number[]; 
   );
 }
 
-export function Legend() {
+// currentLabel: what the outlined month means (the calendar outlines the month being viewed).
+export function Legend({ currentLabel = 'This month' }: { currentLabel?: string }) {
   const item = (c: string, l: string) => (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
       <View style={{ width: 12, height: 12, borderRadius: 4, backgroundColor: c }} />
@@ -293,7 +323,7 @@ export function Legend() {
       {item(colors.gold, 'Sow / plant')}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
         <View style={{ width: 12, height: 12, borderRadius: 4, borderWidth: 2, borderColor: colors.terracotta }} />
-        <T variant="caption">This month</T>
+        <T variant="caption">{currentLabel}</T>
       </View>
     </View>
   );
@@ -304,11 +334,6 @@ const styles = StyleSheet.create({
   cardImg: { borderRadius: radius.xl, overflow: 'hidden', backgroundColor: colors.surfaceAlt },
   tag: { position: 'absolute', top: 12, left: 12 },
   cardHeart: { position: 'absolute', bottom: 10, right: 10 },
-  feature: { borderRadius: 24, overflow: 'hidden', backgroundColor: colors.forest },
-  featureEyebrow: { fontFamily: fonts.semibold, fontSize: 12, letterSpacing: 1.6, color: colors.onDarkMuted, textTransform: 'uppercase', marginBottom: 6 },
-  featureTitle: { fontFamily: fonts.serif, fontSize: 24, lineHeight: 29, color: colors.white },
-  featureArrow: { width: 30, height: 30, borderRadius: 15, backgroundColor: 'rgba(255,255,255,0.92)', alignItems: 'center', justifyContent: 'center', marginTop: 2 },
-  featureSub: { fontFamily: fonts.regular, fontSize: 13.5, lineHeight: 19, color: colors.onDarkMuted, marginTop: 4 },
   pick: {
     flexDirection: 'row',
     gap: 14,
@@ -321,5 +346,9 @@ const styles = StyleSheet.create({
     elevation: 1.5,
   },
   pickImg: { width: 96, height: 120, borderRadius: radius.md, backgroundColor: colors.surfaceAlt },
+  sowHalf: { position: 'absolute', left: 0, right: 0, bottom: 0, height: '50%', backgroundColor: colors.gold },
   reason: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
+  gridNative: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 22 },
+  // Fixed gaps so a short last row stays left-aligned instead of spreading out.
+  gridWeb: { flexDirection: 'row', flexWrap: 'wrap', columnGap: GRID_GAP, rowGap: 22 },
 });

@@ -18,6 +18,11 @@ const decorRequestSchema = new Schema(
       default: null,
     },
     declineReason: { type: String, default: '' },
+    // When the home owner edited the plan while this request was waiting for a reply.
+    planChangedAt: { type: Date, default: null },
+    // The plan's updatedAt when the decorator last opened the request.
+    planSeen: { type: Date, default: null },
+
     respondedAt: { type: Date, default: null },
     closedAt: { type: Date, default: null },
   },

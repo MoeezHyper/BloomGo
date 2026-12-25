@@ -14,6 +14,7 @@ function workDay(gardener, from, step = 1) {
 }
 
 async function seed({ users }) {
+  await Booking.addMissingClaims();
   if ((await Booking.estimatedDocumentCount()) > 0) return;
   const by = (email) => users.find((u) => u.email === email);
   const sara = by('sara@demo.com');
@@ -30,7 +31,7 @@ async function seed({ users }) {
 
   const make = ({ customer, gardener, serviceId, date, slot, address, size, addOns = [], notes = '', photos = [], status, history, cancelReason = '', wasOpen = false }) => {
     const service = B.serviceById(serviceId);
-    const { startAt, endAt } = B.slotTimes(date, slot);
+    const { startAt, endAt } = B.slotTimes(date, slot, B.visitHours(serviceId, addOns));
     const createdAt = history[0].at;
     return {
       ref: `GS-${10000 + Math.floor(Math.random() * 89999)}`,
@@ -63,7 +64,7 @@ async function seed({ users }) {
   const done = workDay(ali, -12, -1);
   const doneStart = B.slotTimes(done, '10-12').startAt.getTime();
   const cancelledDate = workDay(ali, 9);
-  const open = B.addDays(B.todayPk(), 4);
+  const open = workDay(ali, 4);
 
   const docs = [
     make({
@@ -116,7 +117,7 @@ async function seed({ users }) {
       gardener: ali,
       serviceId: 'balcony-setup',
       date: cancelledDate,
-      slot: '08-10',
+      slot: '10-12',
       address: saraAddress,
       size: 'small',
       status: 'cancelled',
@@ -135,7 +136,7 @@ async function seed({ users }) {
         gardener: null,
         serviceId: 'lawn-mowing',
         date: open,
-        slot: '08-10',
+        slot: '14-16',
         address: ayeshaAddress,
         size: 'medium',
         addOns: ['green-waste'],
@@ -146,7 +147,7 @@ async function seed({ users }) {
       })
     );
   }
-  // create() runs the save hook that fills slotKey for active, assigned bookings.
+  // create() runs the save hook that fills claims for active bookings.
   for (const d of docs) await Booking.create(d);
 }
 

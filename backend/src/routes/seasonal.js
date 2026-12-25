@@ -4,6 +4,10 @@ const { CITIES, ZONES, cityById, nearestCity } = require('../data/cities');
 const { recommend } = require('../services/recommender');
 const { cityCalendar, seasonFor, MONTHS } = require('../services/seasons');
 const { getWeather } = require('../services/weather');
+const { pkMonth } = require('../utils');
+
+const SPACES = ['indoor', 'balcony', 'rooftop', 'lawn'];
+const SUNLIGHT = ['full', 'partial', 'shade'];
 
 const router = express.Router();
 router.use(optionalAuth);
@@ -27,11 +31,16 @@ router.get('/nearest', (req, res) => {
 
 router.get('/recommendations', (req, res) => {
   const city = resolveCity(req);
-  const month = Number(req.query.month) >= 1 && Number(req.query.month) <= 12 ? Number(req.query.month) : new Date().getMonth() + 1;
+  // Whole months only: 1.5 would index past the month names and send an empty heading.
+  const m = Number(req.query.month);
+  const month = Number.isInteger(m) && m >= 1 && m <= 12 ? m : pkMonth();
   // Garden profile drives personalisation; query params let anyone try a space type.
+  // Unknown values are ignored, so a bad link can't produce copy like "Not ideal undefined".
   let garden = req.user?.toPublic().garden || null;
-  if (req.query.space || req.query.sunlight) {
-    garden = { ...(garden || {}), ...(req.query.space && { spaceType: req.query.space }), ...(req.query.sunlight && { sunlight: req.query.sunlight }) };
+  const space = SPACES.includes(req.query.space) ? req.query.space : null;
+  const sunlight = SUNLIGHT.includes(req.query.sunlight) ? req.query.sunlight : null;
+  if (space || sunlight) {
+    garden = { ...(garden || {}), ...(space && { spaceType: space }), ...(sunlight && { sunlight }) };
   }
   res.json(recommend({ city, month, garden }));
 });

@@ -8,7 +8,7 @@ import { GoogleButton } from '@/components/GoogleButton';
 import { Button, Input } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
-import { homeFor } from '@/lib/constants';
+import { afterSignIn } from '@/lib/navigation';
 import { space } from '@/theme';
 
 type Errors = { email?: string; password?: string; form?: string | null };
@@ -26,6 +26,7 @@ export default function Login() {
   const [demoOpen, setDemoOpen] = useState(false);
 
   async function submit(e = email, p = password) {
+    if (loading) return;
     const next: Errors = {};
     if (!e.trim()) next.email = 'Enter your email address.';
     else if (!EMAIL_RE.test(e.trim())) next.email = 'Enter a valid email address.';
@@ -37,7 +38,7 @@ export default function Login() {
     try {
       const user = await signIn(e.trim(), p);
       toast(`Welcome back, ${user.name.split(' ')[0]}!`);
-      router.replace(homeFor(user.role));
+      router.replace(afterSignIn(user) as any);
     } catch (err: any) {
       setErrors({ form: err.message });
     } finally {
@@ -69,6 +70,7 @@ export default function Login() {
             if (errors.email) setErrors((x) => ({ ...x, email: undefined }));
           }}
           error={errors.email}
+          maxLength={120}
           autoCapitalize="none"
           autoCorrect={false}
           keyboardType="email-address"

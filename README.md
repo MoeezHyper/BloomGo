@@ -8,7 +8,7 @@ A React Native (Expo) Android app with a Node.js API and a MongoDB database. Hom
 |---|--------|-----------------|
 | 1 | **Account and Roles** | Email/password and **Google** sign-in for 4 roles: home owner, gardener and decorator sign up in the app; admins are seeded or promoted by another admin · profile and saved addresses · garden profile · professional profile (skills, rate, days, service areas) · separate screens for each role · password reset with a 6-digit emailed code · change password · admin user management and suspension (ends the user's sessions) |
 | 2 | **Flower Knowledge Base** | 39-flower catalogue · care guides, precautions and common problems · search and filters · favourites · "Flora" care chatbot |
-| 3 | **Seasonal Recommender** | In-season flowers · city and climate matching (16 Pakistani cities, 4 climate zones) · live weather tips (Open-Meteo) · space and sunlight suitability · 12-month seasonal calendar |
+| 3 | **Seasonal Recommender** | In-season flowers · city and climate matching (17 Pakistani cities, 4 climate zones) · live weather tips (Open-Meteo) · space and sunlight suitability · 12-month seasonal calendar |
 | 4 | **Garden Service Booking** | 8 garden services · choose a gardener or "any available gardener" nearby · 2-hour time slots up to 3 weeks ahead (no double booking) · address, garden size, notes and photos · line-by-line price estimate (size, extras, visit fee, 10% weekday discount) · gardener accepts, declines, starts and completes visits · reschedule or cancel until 12 hours before · activity timeline |
 | 5 | **Ceremony Decor Planner** | Six-step planner for mehndi, nikah, baraat, walima, engagement, birthday, anniversary and corporate events · 9 decor themes scored for the event, budget, season and venue · stage, entrance, aisle, ceiling, centrepiece, photo booth and petal choices · flower, petal, garland and cost estimate with saving ideas · inspiration photos · request a decorator, who quotes or declines, then marks the event complete |
 | 6 | **Bouquet & Gift Builder** | 9 ready-made bouquets by occasion · build your own (flowers and colours, greenery, wrapping, ribbon, size) with a live preview and price · save favourite designs · checkout with greeting card, recipient, address, delivery date and time window, surprise option and gift add-ons · order tracking (placed, preparing, out for delivery, delivered) · change delivery, edit the card, cancel or reorder · decorators act as florists and move orders forward |
@@ -71,6 +71,22 @@ Press **Ctrl+C** to stop. `Stop_Server.bat` force-stops anything still running o
 | `npm run emulator` | Boot the Android emulator only |
 | `npm run reset-db` | Wipe the database and uploaded photos, then restore the demo data. Works while the app is running (everyone signs in again) |
 | `npm run typecheck` | TypeScript check of the app |
+
+## Run the web app
+
+The same app also runs in a browser, with no phone or emulator needed.
+
+```bash
+npm run web       # (or double-click Start_Web.bat)
+```
+
+`npm run web` builds the web app into `frontend/dist` (about a minute), starts the local MongoDB and the API, and opens **http://localhost:4000**: the API serves the app and its data from the same address. Every page has its own address, so links, bookmarks, reloading and the browser's Back and Forward buttons all work. Windows 1024 px and wider get a sidebar layout; narrower windows and phones get the phone layout with the bottom tab bar. Press **Ctrl+C** to stop. After changing the app's code, run `npm run web` again to rebuild.
+
+| Command | Purpose |
+|---|---|
+| `npm run web` | Build the web app and serve it with the API at http://localhost:4000 (same as `Start_Web.bat`) |
+| `npm run web:dev` | Expo's web dev server with hot reload (it prints its address, usually http://localhost:8081). The API must already be running on port 4000, for example from `npm run web` or `npm start` in another terminal |
+| `npm run build:web` | Only build `frontend/dist`. A running API serves the new build at once |
 
 ## Demo accounts
 
@@ -142,7 +158,7 @@ Without these settings, `npm start` turns on a **local test page** that stands i
 - To point the app at another server (for example a phone on the same Wi-Fi), set `EXPO_PUBLIC_API_URL` in `frontend/.env` (see `frontend/.env.example`).
 - Uploaded photos (garden photos for bookings, inspiration photos for decor plans) are saved in `backend/uploads/` with **Multer** (JPEG, PNG, WebP or HEIC, up to 6 MB each) and served at `/uploads/…`.
 - Weather comes from [Open-Meteo](https://open-meteo.com) (free, no key). When offline, the app falls back to climate averages.
-- Flower photos are from Wikimedia Commons (CC licences), via Wikipedia.
+- Flower and garden photos are from Wikimedia Commons; authors and licences are listed in `backend/public/images/CREDITS.md`.
 
 ## Troubleshooting
 

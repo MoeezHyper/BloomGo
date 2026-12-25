@@ -1,7 +1,7 @@
 const express = require('express');
 const crypto = require('crypto');
 const { requireAuth, requireRole } = require('../middleware/auth');
-const { publicUser, pick, trimStr } = require('../utils');
+const { publicUser, pick, trimStr, profilePhone, PHONE_ERROR } = require('../utils');
 const { cityById } = require('../data/cities');
 
 const router = express.Router();
@@ -12,6 +12,7 @@ const SIZES = ['small', 'medium', 'large'];
 const SUN = ['full', 'partial', 'shade'];
 const EXPERIENCE = ['beginner', 'intermediate', 'expert'];
 const WATER = ['easy', 'limited'];
+const MAX_RATE = 1000000;
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
 // Keeps only the text items of a list, trimmed, without blanks or repeats.
@@ -29,7 +30,12 @@ router.patch('/', async (req, res) => {
     if (name.length < 2) return res.status(400).json({ error: 'Please enter your full name.' });
     u.name = name;
   }
-  if (req.body.phone !== undefined) u.phone = trimStr(req.body.phone, 30);
+  // An unchanged number is left alone, so older entries don't block saving the rest.
+  if (req.body.phone !== undefined && trimStr(req.body.phone, 30) !== u.phone) {
+    const phone = profilePhone(req.body.phone);
+    if (phone === null) return res.status(400).json({ error: PHONE_ERROR });
+    u.phone = phone;
+  }
   if (req.body.city !== undefined) {
     if (!cityById(req.body.city)) return res.status(400).json({ error: 'Unknown city.' });
     u.city = req.body.city;
@@ -112,14 +118,16 @@ router.put('/garden', requireRole('customer'), async (req, res) => {
 // ---- Professional profile (gardeners & decorators) ----
 router.put('/professional', requireRole('gardener', 'decorator'), async (req, res) => {
   const p = pick(req.body, ['skills', 'experienceYears', 'serviceAreas', 'availableDays', 'hours', 'bio', 'rate']);
+  const rate = Math.round(Number(p.rate) || 0);
+  if (rate < 0 || rate > MAX_RATE) return res.status(400).json({ error: `Enter a rate between Rs 0 and Rs ${MAX_RATE.toLocaleString('en-US')}.` });
   req.user.professional = {
     skills: strList(p.skills, 12, 40),
-    experienceYears: Math.max(0, Math.min(60, Number(p.experienceYears) || 0)),
+    experienceYears: Math.max(0, Math.min(60, Math.round(Number(p.experienceYears) || 0))),
     serviceAreas: strList(p.serviceAreas, 30, 40).filter((c) => cityById(c)),
     availableDays: DAYS.filter((d) => Array.isArray(p.availableDays) && p.availableDays.includes(d)),
     hours: trimStr(p.hours, 40),
     bio: trimStr(p.bio, 400),
-    rate: Math.max(0, Number(p.rate) || 0),
+    rate,
   };
   await req.user.save();
   res.json({ user: publicUser(req.user) });

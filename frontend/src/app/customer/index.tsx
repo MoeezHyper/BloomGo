@@ -2,18 +2,19 @@ import { BrandMark } from '@/components/BrandMark';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useRouter } from 'expo-router';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
-import { MatchRing } from '@/components/flowers';
+import { ReactNode, useEffect, useMemo, useRef } from 'react';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { MatchRing, petWarning } from '@/components/flowers';
 import { Gutter, Page } from '@/components/layout';
 import { Fade, Rise, Skeleton } from '@/components/motion';
 import { ChipRow } from '@/components/pickers';
 import { Avatar, Card, Img, Pill, T, Tap } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useFetch } from '@/hooks/useFetch';
+import { useContentWidth, useWide } from '@/hooks/useWide';
 import { heroImage } from '@/lib/api';
 import { prefetch, prefetchImages } from '@/lib/cache';
-import { cityName, SPACE_META, SUN_META } from '@/lib/constants';
+import { cityName, greeting, SPACE_META, SUN_META } from '@/lib/constants';
 import type { Recommendations, Weather } from '@/lib/types';
 import { seasonOfMonth, weatherIcon } from '@/lib/weather';
 import { colors, fonts, shadow, space } from '@/theme';
@@ -81,11 +82,35 @@ const SERVICES = [
 
 const PICK_BADGE = { sow: 'Sow now', soon: 'Next month' } as const;
 
+// A friendly hello that follows the clock on the person's own device.
+function hello(name?: string) {
+  const part = greeting();
+  const first = name?.trim().split(/\s+/)[0];
+  return first ? `${part}, ${first}` : part;
+}
+
+// A swipeable row on phones. A desktop mouse can't swipe sideways, so wide browser
+// windows lay the same cards out as a wrapping grid instead.
+function CardRail({ grid, gap, snap, style, children }: { grid: boolean; gap: number; snap?: number; style?: object; children: ReactNode }) {
+  if (grid) return <View style={[{ flexDirection: 'row', flexWrap: 'wrap', gap, paddingHorizontal: space.gutter }, style]}>{children}</View>;
+  return (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[{ paddingHorizontal: space.gutter, gap }, style]} decelerationRate="fast" snapToInterval={snap}>
+      {children}
+    </ScrollView>
+  );
+}
+
 export default function CustomerHome() {
   const router = useRouter();
-  const { width } = useWindowDimensions();
+  const wide = useWide();
+  // Cards are sized from the content column: the whole window on a phone, the centred column beside the sidebar on desktop.
+  const width = useContentWidth();
+  const inner = width - space.gutter * 2;
+  const inspoWidth = wide ? (inner - 14) / 2 : width * 0.72;
+  // Three picks a row: the recommender sends six, so two full rows, with room for the badges.
+  const pickCols = 3;
+  const pickWidth = wide ? (inner - 14 * (pickCols - 1)) / pickCols : width * 0.52;
   const { user } = useAuth();
-  const [activeCategory, setActiveCategory] = useState<(typeof CATEGORIES)[number]>('All');
   const garden = user?.garden;
   const city = garden?.city ?? user?.city;
   // Same query as the sign-in warm-up and the Seasons tab, so all three share one cache entry.
@@ -93,6 +118,9 @@ export default function CustomerHome() {
   const weather = useFetch<Weather>('/seasonal/weather', { city });
   const tip = weather.data?.tips[0];
   const cards = useMemo(() => [seasonCard(), ...INSPIRATION_CARDS], []);
+  // Desktop grid shows whole rows only, so a fourth pick is never left alone on a second row.
+  const pickCount = rec.data?.topPicks.length ?? 0;
+  const deskPicks = pickCount < pickCols ? pickCount : Math.min(pickCols * 2, pickCount - (pickCount % pickCols));
 
   // Garden edits (sunlight, pets…) change the picks without changing the query: refetch.
   const reloadRec = useRef(rec.reload);
@@ -114,7 +142,8 @@ export default function CustomerHome() {
     <Page tabBar refreshing={rec.refreshing} onRefresh={() => { rec.refresh(); weather.refresh(); }}>
       {/* Brand Header */}
       <Rise distance={6}>
-        <Gutter style={styles.brandHeader}>
+        {/* Desktop: the sidebar already carries the brand and the profile, so the column starts with the greeting. */}
+        {!wide && <Gutter style={styles.brandHeader}>
           <View style={styles.logoRow}>
             <View style={styles.logoCircle}>
               <BrandMark size={40} scale={1.25} />
@@ -129,11 +158,11 @@ export default function CustomerHome() {
               <Avatar name={user?.name ?? ''} color={user?.avatarColor ?? colors.sageSoft} size={42} />
             </View>
           </Tap>
-        </Gutter>
+        </Gutter>}
 
         {/* Main Editorial Headline */}
-        <Gutter style={{ marginTop: 6, marginBottom: 18 }}>
-          <T variant="eyebrow">A little inspiration</T>
+        <Gutter style={{ marginTop: wide ? 36 : 6, marginBottom: 18 }}>
+          <T variant="eyebrow">{hello(user?.name)}</T>
           <Text style={styles.mainHeading}>
             Let something{'\n'}
             <Text style={{ fontFamily: fonts.serifItalic }}>beautiful</Text> grow.
@@ -145,18 +174,12 @@ export default function CustomerHome() {
       </Rise>
 
       {/* Horizontal Inspiration Cards */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ paddingHorizontal: space.gutter, gap: 14 }}
-        decelerationRate="fast"
-        snapToInterval={width * 0.72 + 14}
-      >
+      <CardRail grid={wide} gap={14} snap={inspoWidth + 14}>
         {cards.map((card, idx) => (
           <Rise key={card.title} index={idx + 1} distance={14}>
             <Tap
               onPress={() => router.push(card.href as any)}
-              style={[styles.inspoCard, { width: width * 0.72 }]}
+              style={[styles.inspoCard, { width: inspoWidth }, wide && { height: 300 }]}
               scaleTo={0.98}
               accessibilityRole="button"
               accessibilityLabel={`${card.title} ${card.subtitle}`}
@@ -187,7 +210,7 @@ export default function CustomerHome() {
             </Tap>
           </Rise>
         ))}
-      </ScrollView>
+      </CardRail>
 
       {/* Weather Strip */}
       {weather.data && (
@@ -199,14 +222,23 @@ export default function CustomerHome() {
                 <Text style={styles.weatherDegText}>{weather.data.current.temp}°</Text>
               </View>
               <View style={{ flex: 1, paddingRight: 4 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <Text style={styles.weatherCity}>{rec.data?.city.name ?? weather.data.city.name}</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <Text style={styles.weatherCity}>{weather.data.city.name}</Text>
                   <Text style={styles.weatherDot}>·</Text>
-                  <Text style={styles.weatherCondition}>{weather.data.current.label}</Text>
+                  <Text style={styles.weatherCondition}>
+                    {weather.data.source === 'climate' ? 'Typical for this month' : weather.data.current.label}
+                  </Text>
+                  {wide && weather.data.daily[0] && (
+                    <>
+                      <Text style={styles.weatherDot}>·</Text>
+                      <Text style={styles.weatherCondition}>H {weather.data.daily[0].max}° · L {weather.data.daily[0].min}°</Text>
+                    </>
+                  )}
                 </View>
-                <T variant="caption" numberOfLines={2} style={{ marginTop: 2, color: colors.text }}>
+                <Text style={styles.weatherTip} numberOfLines={wide ? 2 : 4}>
+                  {tip ? <Text style={styles.weatherTipTitle}>{tip.title}: </Text> : null}
                   {tip?.text ?? 'Check ideal water and sunlight requirements for today.'}
-                </T>
+                </Text>
               </View>
               <View style={styles.weatherArrow}>
                 <Ionicons name="chevron-forward" size={16} color={colors.forest} />
@@ -233,29 +265,31 @@ export default function CustomerHome() {
         </View>
       </Gutter>
 
-      {/* "Find your next favorite" Section */}
+      {/* "Find your next favourite" Section */}
       <Gutter style={{ marginTop: 32 }}>
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.sectionTitle}>Find your next favorite.</Text>
-            <Text style={styles.sectionSub}>
-              Extraordinary blooms and beautiful greenery, thoughtfully selected.
-            </Text>
-          </View>
-          <View style={styles.greenWorldPill}>
-            <Ionicons name="leaf-outline" size={13} color={colors.forest} />
-            <Text style={styles.greenWorldText}>Your green world</Text>
-          </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+          <Text style={[styles.sectionTitle, { flexShrink: 1 }]}>Find your next favourite.</Text>
+          <Tap onPress={() => router.push('/customer/seasonal')} style={styles.greenWorldPill} scaleTo={0.95} hover="chip" accessibilityRole="link" accessibilityLabel="See all seasonal picks">
+            {wide && <Ionicons name="sunny-outline" size={13} color={colors.forest} />}
+            <Text style={styles.greenWorldText}>{wide ? 'Seasonal guide' : 'See all'}</Text>
+            <Ionicons name="chevron-forward" size={12} color={colors.forest} />
+          </Tap>
         </View>
+        <Text style={styles.sectionSub}>
+          {rec.data
+            ? rec.data.avgTemp < 8
+              ? `Too cold to grow outdoors in ${rec.data.city.name} this ${rec.data.monthName}, so here’s what flowers indoors.`
+              : `In season in ${rec.data.city.name} this ${rec.data.monthName}${rec.data.personalised ? ', matched to your garden' : ''}.`
+            : 'Extraordinary blooms and beautiful greenery, thoughtfully selected.'}
+        </Text>
       </Gutter>
 
-      {/* Category shortcuts: open Explore already filtered. */}
+      {/* Category shortcuts: open Explore already filtered. The picks below are never filtered, so "All" stays selected. */}
       <ChipRow
         options={CATEGORIES}
-        value={activeCategory}
+        value="All"
         style={{ marginTop: 10 }}
         onChange={(cat) => {
-          setActiveCategory(cat);
           if (cat !== 'All') {
             prefetch('/flowers', CATEGORY_QUERY[cat]);
             router.push({ pathname: '/customer/explore', params: { category: cat, t: String(Date.now()) } });
@@ -264,16 +298,11 @@ export default function CustomerHome() {
       />
 
       {/* Horizontal Top Picks Cards */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={{ paddingHorizontal: space.gutter, gap: 14, marginTop: 12 }}
-        decelerationRate="fast"
-      >
+      <CardRail grid={wide} gap={14} style={{ marginTop: 12 }}>
         {/* Same-size placeholders while picks load, so the sections below don't jump. */}
         {!rec.data && !rec.error
           ? [0, 1, 2].map((i) => (
-              <View key={`pick-skeleton-${i}`} style={{ width: width * 0.52 }}>
+              <View key={`pick-skeleton-${i}`} style={{ width: pickWidth }}>
                 <Skeleton height={210} radius={20} style={i % 2 === 1 ? styles.flowerPickArch : undefined} />
                 <View style={{ paddingTop: 12, paddingHorizontal: 4 }}>
                   <Skeleton width="70%" height={18} />
@@ -282,26 +311,36 @@ export default function CustomerHome() {
               </View>
             ))
           : null}
-        {(rec.data?.topPicks ?? []).map((p, idx) => (
+        {rec.error && !rec.data ? (
+          <View style={[styles.picksError, { width: wide ? inner : width - space.gutter * 2 }]}>
+            <Ionicons name="cloud-offline-outline" size={20} color={colors.muted} />
+            <Text style={[styles.sectionSub, { flex: 1, marginTop: 0 }]}>We couldn’t load this month’s picks. Check your connection and try again.</Text>
+            <Tap onPress={() => rec.refresh()} style={styles.greenWorldPill} hover="chip" accessibilityRole="button">
+              <Text style={styles.greenWorldText}>Try again</Text>
+            </Tap>
+          </View>
+        ) : null}
+        {(rec.data?.topPicks ?? []).slice(0, wide ? deskPicks : undefined).map((p, idx) => (
           <Rise key={p.slug} index={idx}>
             <Tap
               onPressIn={() => prefetch(`/flowers/${p.slug}`)}
               onPress={() => router.push(`/flower/${p.slug}`)}
-              style={[styles.flowerPickCard, { width: width * 0.52 }]}
+              style={[styles.flowerPickCard, { width: pickWidth }]}
               scaleTo={0.97}
               accessibilityRole="button"
-              accessibilityLabel={`${p.name}, ${p.match}% match`}
+              accessibilityLabel={`${p.name}, ${p.match}% match${petWarning(p) ? ', toxic to pets' : ''}`}
             >
               <View style={[styles.flowerPickImgWrap, idx % 2 === 1 && styles.flowerPickArch]}>
                 <Img src={p.image} style={StyleSheet.absoluteFill} transition={250} />
-                <View style={styles.flowerPickBadge}>
+                <View style={[styles.flowerPickBadge, idx % 2 === 1 && styles.belowArch]}>
                   <Text style={styles.flowerPickBadgeText}>
-                    {p.status === 'sow' || p.status === 'soon' ? PICK_BADGE[p.status] : 'Seasonal favorite'}
+                    {p.status === 'sow' || p.status === 'soon' ? PICK_BADGE[p.status] : 'Seasonal favourite'}
                   </Text>
                 </View>
-                <View style={styles.matchScoreBadge}>
+                <View style={[styles.matchScoreBadge, idx % 2 === 1 && styles.belowArch]}>
                   <MatchRing value={p.match} size={46} stroke={3} light />
                 </View>
+                {petWarning(p) && <Pill label="Toxic to pets" icon="paw" bg={colors.dangerSoft} fg={colors.danger} style={styles.flowerPickPets} />}
               </View>
               <View style={{ paddingTop: 10, paddingHorizontal: 4 }}>
                 <Text style={styles.flowerPickName} numberOfLines={1}>{p.name}</Text>
@@ -310,7 +349,7 @@ export default function CustomerHome() {
             </Tap>
           </Rise>
         ))}
-      </ScrollView>
+      </CardRail>
 
       {/* Lifestyle Feature: "Make room for beautiful moments." */}
       <Rise delay={150}>
@@ -390,7 +429,7 @@ export default function CustomerHome() {
               <Pill icon={SUN_META[garden.sunlight].icon} label={SUN_META[garden.sunlight].label} />
               <Pill icon="resize-outline" label={`${garden.size[0]!.toUpperCase()}${garden.size.slice(1)} space`} />
               <Pill icon="ribbon-outline" label={garden.experience[0]!.toUpperCase() + garden.experience.slice(1)} />
-              {garden.hasPets && <Pill icon="paw-outline" label="Pet-safe picks" bg={colors.blush} />}
+              {garden.hasPets && <Pill icon="paw-outline" label="Pets at home" bg={colors.blush} />}
             </View>
           </Card>
         ) : (
@@ -501,6 +540,9 @@ const styles = StyleSheet.create({
   weatherCity: { fontFamily: fonts.semibold, fontSize: 14.5, color: colors.ink },
   weatherDot: { color: colors.muted, fontSize: 13 },
   weatherCondition: { fontFamily: fonts.medium, fontSize: 13.5, color: colors.muted },
+  weatherTip: { fontFamily: fonts.regular, fontSize: 13, lineHeight: 18, color: colors.text, marginTop: 3 },
+  weatherTipTitle: { fontFamily: fonts.semibold, color: colors.forest },
+  picksError: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 18, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
   weatherArrow: { width: 32, height: 32, borderRadius: 16, backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center' },
   sectionTitle: { fontFamily: fonts.serif, fontSize: 24, lineHeight: 29, color: colors.ink },
   serviceRow: { flexDirection: 'row', gap: 10, marginTop: 14 },
@@ -531,6 +573,9 @@ const styles = StyleSheet.create({
     paddingVertical: 4,
     borderRadius: 999,
   },
+  // Clear of the arch's curve, which would cut the corners off.
+  belowArch: { top: 36 },
+  flowerPickPets: { position: 'absolute', left: 10, bottom: 10 },
   flowerPickBadgeText: { fontFamily: fonts.semibold, fontSize: 12, color: colors.forest },
   matchScoreBadge: { position: 'absolute', top: 8, right: 8 },
   flowerPickName: { fontFamily: fonts.serif, fontSize: 18, lineHeight: 23, color: colors.ink },

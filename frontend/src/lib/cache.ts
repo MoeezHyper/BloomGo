@@ -127,14 +127,18 @@ export function subscribe(key: string, revalidate: () => void) {
 
 // Marks everything stale (next mount refetches in the background) and revalidates mounted
 // fetches under `path`'s first segment. Pass no path to revalidate every mounted fetch.
-export function invalidate(path?: string) {
+// `skip`: a resource that no longer exists (just deleted). Its own screen is still mounted while
+// it navigates away, and refetching it would only produce a 404.
+export function invalidate(path?: string, skip?: string) {
   epoch++;
   for (const e of store.values()) e.stale = true;
   // Detach pre-mutation requests so the revalidations below send fresh ones instead of joining them.
   inflight.clear();
   const seg = path ? segment(path) : null;
   for (const [key, set] of listeners) {
-    if (seg === null || segment(pathOfKey(key)) === seg) set.forEach((fn) => fn());
+    const p = pathOfKey(key).split('?')[0];
+    if (skip && (p === skip || p.startsWith(skip + '/'))) continue;
+    if (seg === null || segment(p) === seg) set.forEach((fn) => fn());
   }
 }
 
@@ -152,8 +156,9 @@ export function setCacheScope(userId: string | null) {
   scope = next;
 }
 
-export const cacheGeneration = () => generation;
 export const getCacheScope = () => scope;
+// The user part of the scope ("userId:role").
+export const getCacheUser = () => scope.split(':')[0];
 
 // Marks matching entries stale and revalidates their mounted fetches, without touching the rest.
 function invalidateWhere(match: (path: string) => boolean) {
@@ -167,8 +172,8 @@ const NO_INVALIDATE = ['/chat', '/decor/themes', '/auth/forgot-password', '/auth
 // Hearting a flower: AuthContext already updates user.favorites optimistically and the cards
 // read from it, so only the favourites list needs refreshing, not the whole catalogue.
 const FAVORITE_TOGGLE = /^\/flowers\/[^/]+\/favorite$/;
-setMutationListener((path) => {
+setMutationListener((path, method) => {
   if (NO_INVALIDATE.some((p) => path.startsWith(p))) return;
   if (FAVORITE_TOGGLE.test(path)) return invalidateWhere((p) => p.startsWith('/flowers/favorites'));
-  invalidate(path);
+  invalidate(path, method.toUpperCase() === 'DELETE' ? path.split('?')[0] : undefined);
 });

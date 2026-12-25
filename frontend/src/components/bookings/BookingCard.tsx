@@ -1,7 +1,8 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { memo, ReactNode } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
+import { presets } from '@/components/motion';
 import { Avatar, Img, T, Tap } from '@/components/ui';
 import type { Query } from '@/lib/cache';
 import { Booking, dateParts, formatPKR, isActive, relativeDay, warmBooking } from '@/lib/bookings';
@@ -18,6 +19,7 @@ export const BookingCard = memo(function BookingCard({
   onPress,
   footer,
   listQuery,
+  fill,
 }: {
   booking: Booking;
   who: 'gardener' | 'customer' | 'both';
@@ -25,18 +27,23 @@ export const BookingCard = memo(function BookingCard({
   footer?: ReactNode;
   // Query of the list this row came from (admin filters), so warmBooking can tell if it's fresh.
   listQuery?: Query;
+  // In a grid (desktop lists): stretch to the row's height, with the people row kept at the bottom.
+  fill?: boolean;
 }) {
   const router = useRouter();
   const p = dateParts(b.date);
   const person = who === 'customer' ? b.customer : b.gardener;
   const place = [b.address.area, cityName(b.address.city)].filter(Boolean).join(', ');
   const active = isActive(b);
-  return (
+  // In a browser the card is a <button>, which can't hold the footer's buttons (invalid HTML,
+  // and React warns). There the footer sits under the pressable part, inside the same card.
+  const split = Platform.OS === 'web' && !!footer;
+  const card = (
     <Tap
       onPressIn={() => warmBooking(b, listQuery)}
       onPress={onPress ?? (() => router.push(`/services/${b.id}`))}
-      scaleTo={0.985}
-      style={styles.card}
+      scaleTo={split ? 0.995 : 0.985}
+      style={split ? (fill ? { flex: 1 } : undefined) : [styles.card, fill && styles.fill]}
       accessibilityRole="button"
       accessibilityLabel={`${b.service.name}, ${b.when}, ${b.open ? 'open request' : b.status.replace('_', ' ')}, ${formatPKR(b.price.total)}`}
     >
@@ -51,7 +58,7 @@ export const BookingCard = memo(function BookingCard({
             <StatusPill status={b.status} open={b.open} />
             {active && <T variant="caption" color={colors.text} style={{ fontFamily: fonts.medium }}>{relativeDay(b.date)}</T>}
           </View>
-          <T variant="subheading" style={{ marginTop: 8 }} numberOfLines={1}>{b.service.name}</T>
+          <T variant="subheading" style={{ marginTop: 8 }} numberOfLines={2}>{b.service.name}</T>
           <View style={styles.meta}>
             <Ionicons name="time-outline" size={14} color={colors.muted} />
             <T variant="caption">{b.slotLabel}</T>
@@ -65,6 +72,7 @@ export const BookingCard = memo(function BookingCard({
         </View>
         {b.photos[0] && <Img src={b.photos[0]} style={styles.thumb} transition={150} />}
       </View>
+      {fill && <View style={{ flex: 1 }} />}
       {who === 'both' ? (
         <View style={styles.people}>
           <T variant="caption" numberOfLines={1} style={{ flex: 1 }}>
@@ -84,18 +92,36 @@ export const BookingCard = memo(function BookingCard({
               <View style={styles.anyIcon}>
                 <Ionicons name="people-outline" size={14} color={colors.forest} />
               </View>
-              <T variant="label" style={{ flex: 1 }}>{who === 'gardener' ? 'Waiting for a gardener to accept' : 'Home owner'}</T>
+              <T variant="label" style={{ flex: 1 }}>{who === 'gardener' ? (active ? 'Waiting for a gardener to accept' : 'No gardener was assigned') : 'Home owner'}</T>
             </>
           )}
           <Ionicons name="chevron-forward" size={16} color={colors.faint} />
         </View>
       )}
-      {footer}
+      {!split && footer}
     </Tap>
+  );
+  if (!split) return card;
+  return (
+    <View style={[styles.card, fill && styles.fill]}>
+      {card}
+      {footer}
+    </View>
   );
 });
 
+// How a card leaves a list. Android draws the card's shadow through it while it fades (a thick grey
+// frame), so there it goes at once and the cards below slide up.
+export const cardExit = Platform.OS === 'android' ? undefined : presets.exit;
+
+// Two cards a row on desktop lists (see BookingCard's `fill`).
+export const cardGrid = StyleSheet.create({
+  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 12 },
+  item: { width: '49%' },
+});
+
 const styles = StyleSheet.create({
+  fill: { flex: 1 },
   card: { backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, padding: 16, ...softShadow },
   date: { width: 58, paddingVertical: 10, borderRadius: radius.md, backgroundColor: colors.sageSoft, alignItems: 'center' },
   dateWeek: { fontFamily: fonts.semibold, fontSize: 12, color: colors.forestSoft, textTransform: 'uppercase', letterSpacing: 0.8 },

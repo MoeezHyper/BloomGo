@@ -6,7 +6,7 @@ const DecorPlan = require('../models/DecorPlan');
 const DecorRequest = require('../models/DecorRequest');
 const { requireAuth, requireRole } = require('../middleware/auth');
 const { uploadImages, removeUploads } = require('../middleware/upload');
-const { trimStr } = require('../utils');
+const { trimStr, pkNow, pkToday } = require('../utils');
 const { cityById } = require('../data/cities');
 const { eventById, venueById } = require('../services/decorCatalog');
 const { readInput, suggestThemes, estimate, catalog, daysUntil } = require('../services/decorPlanner');
@@ -63,7 +63,10 @@ function requestJSON(r, viewer, { withPlan } = {}) {
     status: r.status,
     message: r.message,
     quote: r.quote ? { amount: r.quote.amount, note: r.quote.note } : null,
-    declineReason: r.declineReason,
+    // One stored reason: why it was declined, or why (and by whom) it was cancelled.
+    declineReason: r.status === 'cancelled' ? '' : r.declineReason,
+    cancelReason: r.status === 'cancelled' ? r.declineReason : '',
+    planChangedAt: r.planChangedAt ?? null,
     respondedAt: r.respondedAt,
     closedAt: r.closedAt,
     createdAt: r.createdAt,
@@ -134,7 +137,9 @@ async function loadPlan(req, res, { ownerOnly } = {}) {
   return null;
 }
 
-const fmtShort = (d) => `${new Date(d).getDate()} ${MONTHS[new Date(d).getMonth()]}`;
+// Dates are read in Pakistan time, whatever time zone the server runs in.
+const fmtShort = (d) => `${pkNow(new Date(d)).getUTCDate()} ${MONTHS[pkNow(new Date(d)).getUTCMonth()]}`;
+const startOfToday = () => new Date(`${pkToday()}T00:00:00+05:00`);
 
 // Validates a full plan body and builds the stored fields.
 function buildPlan(body, { existingDate } = {}) {
@@ -143,6 +148,7 @@ function buildPlan(body, { existingDate } = {}) {
   const days = daysUntil(v.date);
   const dateChanged = !existingDate || new Date(existingDate).getTime() !== v.date.getTime();
   if (dateChanged && days < 0) return { error: 'The event date cannot be in the past.' };
+  if (dateChanged && v.date.getTime() < Date.now()) return { error: 'That time has already passed today. Please choose a later time.' };
   if (days > 730) return { error: 'Please choose a date within the next two years.' };
   const title = trimStr(body.title, 80) || `${v.event.label} · ${fmtShort(v.date)}`;
   const theme = suggestThemes(v).themes.find((t) => t.id === v.theme.id);
@@ -198,8 +204,8 @@ router.get('/plans', async (req, res) => {
   if (!isAdmin(req.user)) filter.customer = req.user._id;
   if (eventById(req.query.eventType)) filter.eventType = req.query.eventType;
   if (cityById(req.query.city)) filter.city = req.query.city;
-  if (req.query.when === 'upcoming') filter.date = { $gte: new Date(new Date().setHours(0, 0, 0, 0)) };
-  if (req.query.when === 'past') filter.date = { $lt: new Date(new Date().setHours(0, 0, 0, 0)) };
+  if (req.query.when === 'upcoming') filter.date = { $gte: startOfToday() };
+  if (req.query.when === 'past') filter.date = { $lt: startOfToday() };
   const q = trimStr(req.query.q, 60);
   if (q) {
     const re = new RegExp(escapeRe(q), 'i');
@@ -253,15 +259,24 @@ router.post('/plans', requireRole('customer'), async (req, res) => {
 router.put('/plans/:id', async (req, res) => {
   const plan = await loadPlan(req, res, { ownerOnly: true });
   if (!plan) return;
-  if (await DecorRequest.exists({ plan: plan._id, status: { $in: ['accepted', 'completed'] } })) {
-    return res.status(409).json({ error: 'A decorator has already quoted on this plan. Duplicate it to try changes.' });
-  }
+  const quoted = () => DecorRequest.exists({ plan: plan._id, status: { $in: ['accepted', 'completed'] } });
+  const locked = () => res.status(409).json({ error: 'A decorator has already quoted on this plan. Duplicate it to try changes.' });
+  if (await quoted()) return locked();
   const { value, error } = buildPlan(req.body, { existingDate: plan.date });
   if (error) return res.status(400).json({ error });
+  // Marking the waiting request first makes any quote based on the old details fail (see the
+  // accept action), so a quote sent at this moment either locks the plan or is turned away.
+  const waiting = await DecorRequest.findOneAndUpdate({ plan: plan._id, status: 'pending' }, { $set: { planChangedAt: new Date() } }, { returnDocument: 'before' });
+  if (await quoted()) return locked();
   plan.set(value);
   plan.markModified('theme');
   plan.markModified('estimate');
-  await plan.save();
+  try {
+    await plan.save();
+  } catch (e) {
+    if (waiting) await DecorRequest.updateOne({ _id: waiting._id }, { $set: { planChangedAt: waiting.planChangedAt ?? null } });
+    throw e;
+  }
   const r = await latestRequest(plan._id);
   res.json({ plan: planJSON(plan, { request: r ? requestJSON(r, req.user) : null }) });
 });
@@ -303,13 +318,17 @@ router.post('/plans/:id/photos', uploadImages('photos', 4), async (req, res) => 
   const plan = await loadPlan(req, res, { ownerOnly: true });
   if (!plan) return removeUploads(files);
   if (!files.length) return res.status(400).json({ error: 'Please choose at least one photo.' });
-  if (plan.photos.length + files.length > MAX_PHOTOS) {
+  // The limit is part of the update, so uploads arriving together cannot pass it.
+  const updated = await DecorPlan.findOneAndUpdate(
+    { _id: plan._id, $expr: { $lte: [{ $add: [{ $size: '$photos' }, files.length] }, MAX_PHOTOS] } },
+    { $push: { photos: { $each: files.map((f) => `/uploads/${f.filename}`) } } },
+    { returnDocument: 'after' }
+  );
+  if (!updated) {
     removeUploads(files);
     return res.status(400).json({ error: `A plan can hold up to ${MAX_PHOTOS} photos.` });
   }
-  plan.photos.push(...files.map((f) => `/uploads/${f.filename}`));
-  await plan.save();
-  res.status(201).json({ photos: plan.photos });
+  res.status(201).json({ photos: updated.photos });
 });
 
 router.delete('/plans/:id/photos', async (req, res) => {
@@ -317,10 +336,9 @@ router.delete('/plans/:id/photos', async (req, res) => {
   if (!plan) return;
   const path = trimStr(req.body?.path ?? req.query.path, 300);
   if (!plan.photos.includes(path)) return res.status(404).json({ error: 'That photo is not on this plan.' });
-  plan.photos = plan.photos.filter((p) => p !== path);
-  await plan.save();
+  const updated = await DecorPlan.findByIdAndUpdate(plan._id, { $pull: { photos: path } }, { returnDocument: 'after' });
   removeUploads([path]);
-  res.json({ photos: plan.photos });
+  res.json({ photos: updated?.photos ?? [] });
 });
 
 // ---------- Requests ----------
@@ -353,18 +371,18 @@ router.get('/requests', async (req, res) => {
   else if (req.user.role === 'decorator') filter.decorator = req.user._id;
   else if (!isAdmin(req.user)) return res.status(403).json({ error: 'You do not have access to this area.' });
   if (isAdmin(req.user) && validId(req.query.decorator)) filter.decorator = new mongoose.Types.ObjectId(String(req.query.decorator));
-  const base = { ...filter };
   const statuses = String(req.query.status || '')
     .split(',')
     .filter((s) => DecorRequest.STATUSES.includes(s));
-  if (statuses.length) filter.status = { $in: statuses };
   let list = await DecorRequest.find(filter).sort({ createdAt: -1 }).populate('plan').populate('customer', CUSTOMER_FIELDS).populate('decorator', DECORATOR_FIELDS);
   list = list.filter((r) => r.plan);
   if (eventById(req.query.eventType)) list = list.filter((r) => r.plan.eventType === req.query.eventType);
   const q = trimStr(req.query.q, 60).toLowerCase();
   if (q) list = list.filter((r) => [r.plan.title, r.customer?.name, r.decorator?.name].some((s) => s && s.toLowerCase().includes(q)));
+  // Counts follow the search and event type but not the status, so each filter shows what it would list.
   const counts = Object.fromEntries(DecorRequest.STATUSES.map((s) => [s, 0]));
-  for (const c of await DecorRequest.aggregate([{ $match: base }, { $group: { _id: '$status', n: { $sum: 1 } } }])) counts[c._id] = c.n;
+  for (const r of list) counts[r.status] += 1;
+  if (statuses.length) list = list.filter((r) => statuses.includes(r.status));
   res.json({ items: list.map((r) => requestJSON(r, req.user)), counts });
 });
 
@@ -384,6 +402,9 @@ async function loadRequest(req, res) {
 router.get('/requests/:id', async (req, res) => {
   const r = await loadRequest(req, res);
   if (!r) return;
+  if (r.status === 'pending' && same(r.decorator, req.user) && r.planSeen?.getTime() !== r.plan.updatedAt?.getTime()) {
+    await DecorRequest.updateOne({ _id: r._id }, { $set: { planSeen: r.plan.updatedAt } }, { timestamps: false });
+  }
   res.json({ request: requestJSON(r, req.user, { withPlan: true }) });
 });
 
@@ -394,18 +415,21 @@ router.patch('/requests/:id', async (req, res) => {
   const isDecorator = same(r.decorator, req.user);
   const isCustomer = same(r.customer, req.user);
   const wrong = (msg) => res.status(409).json({ error: msg });
+  const planChanged = () => res.status(409).json({ error: 'The home owner changed this plan. Please review it and send your quote again.', code: 'changed' });
+
   const now = new Date();
 
   if (action === 'accept' || action === 'decline' || action === 'complete') {
     if (!isDecorator) return res.status(403).json({ error: 'Only the decorator this request was sent to can do that.' });
   } else if (action === 'cancel') {
-    if (!isCustomer) return res.status(403).json({ error: 'Only the home owner can cancel this request.' });
+    if (!isCustomer && !isAdmin(req.user)) return res.status(403).json({ error: 'Only the home owner or an admin can cancel this request.' });
   } else {
     return res.status(400).json({ error: 'Unknown action.' });
   }
 
   // Each transition is a conditional update on the status it starts from, so two
   // people acting at the same moment cannot both succeed.
+  const match = { _id: r._id };
   let from;
   let set;
   if (action === 'accept') {
@@ -413,6 +437,14 @@ router.patch('/requests/:id', async (req, res) => {
     const amount = Number(req.body.amount);
     if (!Number.isInteger(amount) || amount < 1000 || amount > 20000000) return res.status(400).json({ error: 'Enter a quote between Rs 1,000 and Rs 20,000,000 (whole rupees).' });
     if (daysUntil(r.plan.date) < 0) return wrong('This event date has already passed.');
+    // The quote must be for the plan as it is now: the app sends the updatedAt of the plan it showed.
+    // Older versions of the app don't, so the version the decorator last opened counts for them.
+    const seen = req.body.planUpdatedAt || r.planSeen;
+    const current = r.plan.updatedAt?.getTime() ?? 0;
+    const stale = seen ? new Date(seen).getTime() !== current : !!r.planChangedAt;
+    // planChangedAt later than the plan itself: an edit is being saved right now.
+    if (stale || (r.planChangedAt && r.planChangedAt.getTime() > current)) return planChanged();
+    match.planChangedAt = r.planChangedAt ?? null;
     from = 'pending';
     set = { status: 'accepted', quote: { amount, note: trimStr(req.body.note, 500) }, respondedAt: now };
   } else if (action === 'decline') {
@@ -423,22 +455,28 @@ router.patch('/requests/:id', async (req, res) => {
     set = { status: 'declined', declineReason: reason, respondedAt: now, closedAt: now };
   } else if (action === 'cancel') {
     if (!OPEN.includes(r.status)) return wrong(`This request is already ${r.status}.`);
-    if (r.status === 'accepted' && daysUntil(r.plan.date) < 0) return wrong('This event has passed. Ask the decorator to mark it complete.');
-    // Once the event day has passed only a still-pending request can be cancelled.
-    from = daysUntil(r.plan.date) < 0 ? 'pending' : { $in: OPEN };
-    set = { status: 'cancelled', closedAt: now };
+    // The admin can close any open request, also one the decorator never marked complete.
+    const byAdmin = !isCustomer;
+    const past = daysUntil(r.plan.date) < 0;
+    const reason = trimStr(req.body.reason, 200);
+    if (byAdmin && reason.length < 3) return res.status(400).json({ error: 'Please give a short reason.' });
+    if (!byAdmin && r.status === 'accepted' && past) return wrong('This event has passed. Ask the decorator to mark it complete.');
+    // Once the event day has passed the home owner can only cancel a still-pending request.
+    from = !byAdmin && past ? 'pending' : { $in: OPEN };
+    set = { status: 'cancelled', declineReason: byAdmin ? `Cancelled by the support team: ${reason}` : 'Cancelled by the home owner', closedAt: now };
   } else if (action === 'complete') {
     if (r.status !== 'accepted') return wrong(r.status === 'pending' ? 'Accept the request with a quote first.' : `This request is already ${r.status}.`);
     if (daysUntil(r.plan.date) > 0) return wrong('You can mark it complete on or after the event day.');
     from = 'accepted';
     set = { status: 'completed', closedAt: now };
   }
-  const updated = await DecorRequest.findOneAndUpdate({ _id: r._id, status: from }, { $set: set }, { returnDocument: 'after', runValidators: true })
+  const updated = await DecorRequest.findOneAndUpdate({ ...match, status: from }, { $set: set }, { returnDocument: 'after', runValidators: true })
     .populate('plan')
     .populate('customer', CUSTOMER_FIELDS)
     .populate('decorator', DECORATOR_FIELDS);
   if (!updated) {
     const current = await DecorRequest.findById(r._id).select('status');
+    if (action === 'accept' && current?.status === 'pending') return planChanged();
     return wrong(current ? `This request is already ${current.status}.` : 'This request could not be found.');
   }
   res.json({ request: requestJSON(updated, req.user, { withPlan: true }) });

@@ -51,11 +51,14 @@ const giftOrderSchema = new Schema(
     status: { type: String, enum: STATUSES, default: 'placed', index: true },
     timeline: { type: [new Schema({ status: String, at: Date, by: String }, plain)], default: [] },
     cancelReason: { type: String, default: '' },
+    // "<customer id>:<key made by the app at checkout>", so a retried order is saved only once.
+    requestKey: { type: String },
   },
   { timestamps: true }
 );
 
 giftOrderSchema.index({ 'address.city': 1, status: 1 });
+giftOrderSchema.index({ requestKey: 1 }, { unique: true, sparse: true });
 
 const GiftOrder = mongoose.models.GiftOrder || mongoose.model('GiftOrder', giftOrderSchema);
 module.exports = GiftOrder;

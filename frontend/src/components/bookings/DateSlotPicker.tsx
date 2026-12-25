@@ -1,15 +1,19 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useEffect } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ComponentRef, ReactNode, useEffect, useRef } from 'react';
+import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Fade, Skeleton } from '@/components/motion';
 import { Button, T, Tap } from '@/components/ui';
 import { useFetch } from '@/hooks/useFetch';
+import { useWide } from '@/hooks/useWide';
 import { prefetch } from '@/lib/cache';
 import { dateParts, dayLabel, DayInfo, SLOT_REASON, SlotInfo } from '@/lib/bookings';
 import { colors, fonts, radius } from '@/theme';
 import { Note, SelectPop } from './parts';
 
-type Target = { gardenerId?: string; bookingId?: string; city?: string };
+// `serviceId` and `addOns` (comma separated) say how long a new visit takes, so only times it fits are free.
+type Target = { gardenerId?: string; bookingId?: string; city?: string; serviceId?: string; addOns?: string };
+// One day tile plus the gap after it (styles.day width + strip gap).
+const DAY_STEP = 74;
 
 // 21-day strip plus the time slots of the chosen day. Disabled days and slots say why.
 export function DateSlotPicker({
@@ -26,6 +30,9 @@ export function DateSlotPicker({
   inset?: number;
 }) {
   const days = useFetch<{ noGardeners: boolean; days: DayInfo[] }>('/bookings/days', target);
+  // A mouse wheel can't scroll a sideways strip and web hides its scrollbar, so wide browser
+  // windows lay the 21 days out in rows instead.
+  const wide = useWide();
 
   if (days.loading && !days.data) return <PickerSkeleton inset={inset} />;
   if (days.error && !days.data) {
@@ -47,12 +54,12 @@ export function DateSlotPicker({
 
   return (
     <View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingHorizontal: inset, paddingVertical: 4 }}>
+      <DayStrip wide={wide} inset={inset} selected={list.findIndex((d) => d.date === date)}>
         {list.map((d) => {
           const p = dateParts(d.date);
           const disabled = d.off || d.free === 0;
           const on = d.date === date;
-          const note = d.passed ? 'Passed' : d.off ? 'Off' : d.free === 0 ? 'Full' : d.discount ? '−10%' : `${d.free} free`;
+          const note = d.passed ? 'Passed' : d.off ? 'Off' : d.free === 0 ? 'Full' : `${d.free} free`;
           return (
             // Only the day being picked pops; the one being deselected stays still.
             <SelectPop key={d.date} on={on} scale={1.06}>
@@ -64,21 +71,23 @@ export function DateSlotPicker({
                 scaleTo={0.94}
                 accessibilityRole="button"
                 accessibilityState={{ selected: on, disabled }}
-                accessibilityLabel={`${dayLabel(d.date)}, ${disabled ? (d.passed ? 'passed' : d.off ? 'day off' : 'fully booked') : d.discount ? `${d.free} free slots, 10% off` : `${d.free} free slots`}`}
+                accessibilityLabel={`${dayLabel(d.date)}, ${disabled ? (d.passed ? 'passed' : d.off ? 'day off' : 'fully booked') : d.discount ? `${d.free} free ${d.free === 1 ? 'slot' : 'slots'}, 10% off` : `${d.free} free ${d.free === 1 ? 'slot' : 'slots'}`}`}
                 style={[styles.day, on && styles.dayOn, disabled && styles.dayOff]}
               >
                 <Text style={[styles.dayWeek, on && { color: colors.onDarkMuted }, disabled && { color: colors.faint }]}>{p.weekday}</Text>
                 <Text style={[styles.dayNum, on && { color: colors.onDark }, disabled && { color: colors.faint }]}>{p.d}</Text>
                 <Text style={[styles.dayMonth, on && { color: colors.onDarkMuted }, disabled && { color: colors.faint }]}>{p.month}</Text>
                 {/* Why a day can't be picked is still worth reading, so it stays muted rather than faint. */}
-                <Text style={[styles.dayNote, d.discount && !disabled && styles.dayDeal, on && { color: colors.sage }, disabled && { color: colors.muted, fontFamily: fonts.medium }]} numberOfLines={1}>
+                <Text style={[styles.dayNote, on && { color: colors.sage }, disabled && { color: colors.muted, fontFamily: fonts.medium }]} numberOfLines={1}>
                   {note}
                 </Text>
+                {/* Every tile keeps this line, so they stay the same height. */}
+                <Text style={[styles.dayDeal, on && { color: colors.goldSoft }]} numberOfLines={1}>{d.discount && !disabled ? '10% off' : '\u00A0'}</Text>
               </Tap>
             </SelectPop>
           );
         })}
-      </ScrollView>
+      </DayStrip>
 
       <View style={{ paddingHorizontal: inset, marginTop: 20 }}>
         {!date ? (
@@ -93,6 +102,28 @@ export function DateSlotPicker({
         )}
       </View>
     </View>
+  );
+}
+
+function DayStrip({ wide, inset, selected, children }: { wide: boolean; inset: number; selected: number; children: ReactNode }) {
+  const ref = useRef<ComponentRef<typeof ScrollView>>(null);
+  // Coming back to this step (Back, Edit on the review, a taken slot) opens the strip at the
+  // chosen day rather than at today, where it could be out of sight.
+  const scrolled = useRef(false);
+  const reveal = () => {
+    if (scrolled.current) return;
+    scrolled.current = true;
+    if (selected < 1) return;
+    const show = () => ref.current?.scrollTo({ x: Math.max(0, selected * DAY_STEP - DAY_STEP), animated: false });
+    // Android reports the content size just before the strip can scroll that far.
+    if (Platform.OS === 'web') show();
+    else setTimeout(show, 50);
+  };
+  if (wide) return <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: inset, paddingVertical: 4 }}>{children}</View>;
+  return (
+    <ScrollView ref={ref} onContentSizeChange={reveal} horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, paddingHorizontal: inset, paddingVertical: 4 }}>
+      {children}
+    </ScrollView>
   );
 }
 
@@ -152,7 +183,7 @@ function PickerSkeleton({ inset }: { inset: number }) {
     <Fade delay={60}>
       <View style={{ flexDirection: 'row', gap: 8, paddingHorizontal: inset, paddingVertical: 4, overflow: 'hidden' }}>
         {[0, 1, 2, 3, 4, 5].map((i) => (
-          <Skeleton key={i} width={66} height={104} radius={radius.md} />
+          <Skeleton key={i} width={66} height={120} radius={radius.md} />
         ))}
       </View>
       <View style={{ paddingHorizontal: inset, marginTop: 20 }}>
@@ -183,7 +214,7 @@ const styles = StyleSheet.create({
   dayNum: { fontFamily: fonts.serif, fontSize: 24, lineHeight: 30, color: colors.ink },
   dayMonth: { fontFamily: fonts.medium, fontSize: 12, color: colors.muted },
   dayNote: { fontFamily: fonts.semibold, fontSize: 12, color: colors.forestSoft, marginTop: 4 },
-  dayDeal: { color: colors.terracotta },
+  dayDeal: { fontFamily: fonts.semibold, fontSize: 12, lineHeight: 16, color: colors.goldText },
   hint: { flexDirection: 'row', gap: 10, alignItems: 'center', padding: 14, borderRadius: radius.md, backgroundColor: colors.surfaceAlt },
   grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 10 },
   slot: { width: '48.5%', flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: colors.surface },

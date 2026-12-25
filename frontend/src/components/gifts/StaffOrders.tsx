@@ -1,19 +1,21 @@
 // Decorator (florist) and admin view of /gifts: incoming orders and fulfilment.
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, View } from 'react-native';
-import { Gutter, Page, TopBar } from '@/components/layout';
+import { ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { ScrollView, StyleProp, StyleSheet, View, ViewStyle } from 'react-native';
+import { Gutter, Page, Sheet, TopBar } from '@/components/layout';
 import { Segmented } from '@/components/pickers';
 import { AnimatedNumber, Rise } from '@/components/motion';
-import { Button, Chip, EmptyState, ErrorState, Input, Loading, T } from '@/components/ui';
+import { Button, Chip, EmptyState, ErrorState, Input, Loading, T, Tap } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { useFetch } from '@/hooks/useFetch';
+import { useWide } from '@/hooks/useWide';
 import { api } from '@/lib/api';
 import { CITIES, cityName } from '@/lib/constants';
 import { GiftOrder, GiftStatus, OrderCounts, STATUS_META, useGiftCatalog } from '@/lib/gifts';
 import { colors, fonts, radius, space } from '@/theme';
+import { showAlert } from '@/lib/alert';
 import { OrderRow } from './parts';
 
 type Tab = 'new' | 'active' | 'done';
@@ -33,13 +35,15 @@ export function StaffOrders({ admin }: { admin: boolean }) {
   const [search, setSearch] = useState('');
   const [q, setQ] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
+  const wide = useWide();
 
   useEffect(() => {
     const t = setTimeout(() => setQ(search.trim()), 350);
     return () => clearTimeout(t);
   }, [search]);
 
-  const query = admin ? { status: status === 'all' ? undefined : status, city, q } : { status: TAB_STATUS[tab].join(',') };
+  // Completed orders read newest first (scope=past); the work queues stay soonest first.
+  const query = admin ? { status: status === 'all' ? undefined : status, city, q } : { status: TAB_STATUS[tab].join(','), scope: tab === 'done' ? 'past' : undefined };
   const { data, loading, error, refreshing, refresh, reload, revalidate } = useFetch<{ items: GiftOrder[]; counts: OrderCounts }>('/gifts/orders', query);
 
   const first = useRef(true);
@@ -70,10 +74,18 @@ export function StaffOrders({ admin }: { admin: boolean }) {
     const next = o.can.advance;
     if (!next) return;
     if (next !== 'delivered') return step(o, next);
-    Alert.alert('Mark as delivered?', `Confirm that ${o.recipient.name} has received the bouquet.`, [
+    showAlert('Mark as delivered?', `Confirm that ${o.recipient.name} has received the bouquet.`, [
       { text: 'Not yet', style: 'cancel' },
       { text: 'Delivered', onPress: () => step(o, next) },
     ]);
+  }
+
+  const filtered = status !== 'all' || !!city || !!search.trim();
+  function clearFilters() {
+    setStatus('all');
+    setCity(null);
+    setSearch('');
+    setQ('');
   }
 
   const counts = data?.counts;
@@ -114,22 +126,27 @@ export function StaffOrders({ admin }: { admin: boolean }) {
             ]}
           />
         )}
-        {admin && <Input pill icon="search" placeholder="Search code, recipient or customer" value={search} onChangeText={setSearch} style={{ marginTop: 18 }} autoCorrect={false} returnKeyType="search" />}
+        {admin && (
+          // Desktop: search and the city filter share a row. Phones: the city filter sits under the status chips.
+          <View style={[{ marginTop: 18 }, wide && styles.searchRow]}>
+            <Input pill icon="search" placeholder="Search code, recipient or customer" value={search} onChangeText={setSearch} style={wide ? { flex: 1 } : undefined} autoCorrect={false} returnKeyType="search" maxLength={60} onSubmitEditing={() => setQ(search.trim())} accessibilityLabel="Search orders" />
+            {wide && <CityFilter value={city} onChange={setCity} wide />}
+          </View>
+        )}
       </Gutter>
 
       {admin && (
         <>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+          <ChipRow wrap={wide}>
             {ADMIN_FILTERS.map((s) => (
               <Chip key={s} label={`${s === 'all' ? 'All' : STATUS_META[s].label}${counts ? ` ${counts[s]}` : ''}`} active={status === s} onPress={() => setStatus(s)} />
             ))}
-          </ScrollView>
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.chips, { paddingTop: 0 }]}>
-            <Chip label="All cities" icon="location-outline" tone="sage" active={!city} onPress={() => setCity(null)} />
-            {FILTER_CITIES.map((c) => (
-              <Chip key={c.id} label={c.name} tone="sage" active={city === c.id} onPress={() => setCity(city === c.id ? null : c.id)} />
-            ))}
-          </ScrollView>
+          </ChipRow>
+          {!wide && (
+            <Gutter style={{ marginTop: -4, marginBottom: 10 }}>
+              <CityFilter value={city} onChange={setCity} />
+            </Gutter>
+          )}
         </>
       )}
 
@@ -141,8 +158,10 @@ export function StaffOrders({ admin }: { admin: boolean }) {
         ) : items.length === 0 ? (
           <EmptyState
             icon="gift-outline"
-            title={admin ? 'No orders match' : tab === 'new' ? 'No new orders' : tab === 'active' ? 'Nothing in progress' : 'No completed orders yet'}
-            text={admin ? 'Try another status, city or search.' : tab === 'new' ? 'New bouquet orders for your areas will appear here.' : tab === 'active' ? 'Orders you are working on will show here.' : 'Delivered and cancelled orders will appear here.'}
+            title={admin ? (filtered ? 'No orders match' : 'No bouquet orders yet') : tab === 'new' ? 'No new orders' : tab === 'active' ? 'Nothing in progress' : 'No completed orders yet'}
+            text={admin ? (filtered ? 'Try another status, city or search.' : 'Bouquet orders will appear here as home owners place them.') : tab === 'new' ? 'New bouquet orders for your areas will appear here.' : tab === 'active' ? 'Orders you are working on will show here.' : 'Delivered and cancelled orders will appear here.'}
+            action={admin && filtered ? 'Clear filters' : undefined}
+            onAction={clearFilters}
           />
         ) : (
           <View style={{ gap: 12 }}>
@@ -152,20 +171,22 @@ export function StaffOrders({ admin }: { admin: boolean }) {
                   order={o}
                   today={catalog?.schedule.today}
                   showCustomer
+                  flagNoFlorist={admin}
                   onPress={() => router.push(`/gifts/order/${o.id}`)}
                   action={
                     !admin && o.can.advance ? (
-                      <View style={styles.action}>
-                        {o.surprise && (
-                          <View style={styles.surprise}>
+                      // Desktop: the note on the left and a sized button on the right, not a full-width bar.
+                      <View style={[styles.action, wide && styles.actionWide]}>
+                        {o.surprise ? (
+                          <View style={[styles.surprise, wide && { flex: 1 }]}>
                             <Ionicons name="sparkles-outline" size={13} color={colors.terracotta} />
                             <T variant="caption" color={colors.terracotta}>Surprise: don’t call the recipient</T>
                           </View>
-                        )}
+                        ) : wide ? <View style={{ flex: 1 }} /> : null}
                         {o.can.advanceNote ? (
                           <T variant="caption" color={colors.text} style={{ fontFamily: fonts.medium }}>{o.can.advanceNote}</T>
                         ) : (
-                          <Button title={STATUS_META[o.can.advance].action ?? 'Next step'} icon={STATUS_META[o.can.advance].icon} small kind={o.can.advance === 'delivered' ? 'primary' : 'secondary'} loading={busy === o.id} onPress={() => advance(o)} />
+                          <Button title={STATUS_META[o.can.advance].action ?? 'Next step'} icon={STATUS_META[o.can.advance].icon} small kind={o.can.advance === 'delivered' ? 'primary' : 'secondary'} loading={busy === o.id} onPress={() => advance(o)} style={wide && { paddingHorizontal: 20, minWidth: 200 }} />
                         )}
                       </View>
                     ) : null
@@ -177,6 +198,51 @@ export function StaffOrders({ admin }: { admin: boolean }) {
         )}
       </Gutter>
     </Page>
+  );
+}
+
+// Filter chips scroll sideways on phones. A mouse can't easily scroll sideways, so wide browser
+// windows wrap them instead and every city stays in reach.
+function ChipRow({ wrap, style, children }: { wrap: boolean; style?: StyleProp<ViewStyle>; children: ReactNode }) {
+  if (wrap) return <View style={[styles.chips, styles.chipsWrap, style]}>{children}</View>;
+  return (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.chips, style]}>
+      {children}
+    </ScrollView>
+  );
+}
+
+// One button that opens a city list, instead of a long block of city chips.
+function CityFilter({ value, onChange, wide }: { value: string | null; onChange: (id: string | null) => void; wide?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const pick = (id: string | null) => {
+    onChange(id);
+    setOpen(false);
+  };
+  const label = value ? cityName(value) : 'All cities';
+  return (
+    <>
+      <Tap
+        onPress={() => setOpen(true)}
+        scaleTo={0.97}
+        hover={value ? 'dim' : 'chip'}
+        style={[styles.cityBtn, wide && styles.cityBtnWide, !!value && styles.cityBtnOn]}
+        accessibilityRole="button"
+        accessibilityLabel={`City: ${label}. Change`}
+      >
+        <Ionicons name="location-outline" size={16} color={colors.forest} />
+        <T style={styles.cityBtnText} numberOfLines={1}>{label}</T>
+        <Ionicons name="chevron-down" size={16} color={colors.muted} />
+      </Tap>
+      <Sheet visible={open} onClose={() => setOpen(false)} title="Filter by city">
+        <View style={styles.cityList}>
+          <Chip label="All cities" icon="location-outline" active={!value} onPress={() => pick(null)} />
+          {FILTER_CITIES.map((c) => (
+            <Chip key={c.id} label={c.name} active={value === c.id} onPress={() => pick(c.id)} />
+          ))}
+        </View>
+      </Sheet>
+    </>
   );
 }
 
@@ -193,6 +259,14 @@ const styles = StyleSheet.create({
   stats: { flexDirection: 'row', gap: 10, marginTop: 20 },
   stat: { flex: 1, borderRadius: radius.lg, paddingVertical: 14, paddingHorizontal: 14 },
   chips: { paddingHorizontal: space.gutter, gap: 8, paddingVertical: 14 },
+  chipsWrap: { flexDirection: 'row', flexWrap: 'wrap' },
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  cityBtn: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: 8, height: 40, paddingHorizontal: 14, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: colors.surface },
+  cityBtnWide: { height: 48, minWidth: 190, paddingHorizontal: 18, alignSelf: 'auto' },
+  cityBtnOn: { borderColor: colors.forest, backgroundColor: colors.sageSoft },
+  cityBtnText: { flexShrink: 1, flexGrow: 1, fontFamily: fonts.semibold, fontSize: 14.5, lineHeight: 20, color: colors.forest },
+  cityList: { flexDirection: 'row', flexWrap: 'wrap', gap: 10, paddingTop: 4, paddingBottom: 8 },
   action: { marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderTopColor: colors.line, gap: 10 },
+  actionWide: { flexDirection: 'row', alignItems: 'center', gap: 16 },
   surprise: { flexDirection: 'row', alignItems: 'center', gap: 6 },
 });

@@ -106,6 +106,7 @@ const DELIVERY_FEES = {
   swat: 600,
   murree: 600,
   gilgit: 800,
+  skardu: 800,
   gwadar: 800,
 };
 

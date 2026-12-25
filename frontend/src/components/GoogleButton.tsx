@@ -4,7 +4,7 @@ import { ActivityIndicator, Platform, StyleSheet, Text } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
-import { homeFor } from '@/lib/constants';
+import { afterSignIn } from '@/lib/navigation';
 import { GoogleCancelled } from '@/lib/googleSignIn';
 import type { Role } from '@/lib/types';
 import { colors, CONTROL_HEIGHT, fonts, motion, radius } from '@/theme';
@@ -42,7 +42,7 @@ export function GoogleButton({ onError, role }: { onError?: (message: string | n
         router.push({ pathname: '/complete-profile', params: { email: r.email, name: r.name, ...(role && { role }) } });
       } else {
         toast(`Welcome back, ${r.user.name.split(' ')[0]}!`);
-        router.replace(homeFor(r.user.role));
+        router.replace(afterSignIn(r.user) as any);
       }
     } catch (e: any) {
       if (!(e instanceof GoogleCancelled)) onError ? onError(e.message) : toast(e.message, 'error');

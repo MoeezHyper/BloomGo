@@ -8,7 +8,7 @@
 import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
 import { ReactNode, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, PressableProps, StyleProp, StyleSheet, Text, TextProps, TextStyle, useWindowDimensions, View, ViewStyle } from 'react-native';
+import { Platform, Pressable, PressableProps, StyleProp, StyleSheet, Text, TextProps, TextStyle, useWindowDimensions, View, ViewStyle } from 'react-native';
 import Animated, {
   cancelAnimation,
   Easing,
@@ -26,7 +26,8 @@ import Animated, {
   withSpring,
   withTiming,
 } from 'react-native-reanimated';
-import { colors, motion, radius as radii } from '@/theme';
+import { useContentWidth } from '@/hooks/useWide';
+import { colors, motion, radius as radii, space } from '@/theme';
 
 export { Animated, useReducedMotion };
 
@@ -45,6 +46,10 @@ export const presets = {
   // Smoothly moves siblings when an item is added/removed from a list.
   layout: LinearTransition.duration(motion.base).easing(EASE_OUT),
 };
+
+// Android draws a card's shadow through the card while it is half transparent (a thick grey frame).
+// This makes it fade the card and its shadow as one picture. Spread it on views that fade cards.
+export const fadeAsOne = Platform.OS === 'android' ? { needsOffscreenAlphaCompositing: true } : {};
 
 // ---------- Rise: fade + lift on mount ----------
 // <Rise>...</Rise>                      fade in and lift 10px
@@ -78,7 +83,7 @@ export function Rise({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const anim = useAnimatedStyle(() => ({ opacity: p.value, transform: [{ translateY: (1 - p.value) * distance }] }));
-  return <Animated.View style={[style, anim]}>{children}</Animated.View>;
+  return <Animated.View {...fadeAsOne} style={[style, anim]}>{children}</Animated.View>;
 }
 
 // ---------- Fade: opacity only, on mount ----------
@@ -91,7 +96,7 @@ export function Fade({ children, delay = 0, duration = motion.base, skip, style 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const anim = useAnimatedStyle(() => ({ opacity: p.value }));
-  return <Animated.View style={[style, anim]}>{children}</Animated.View>;
+  return <Animated.View {...fadeAsOne} style={[style, anim]}>{children}</Animated.View>;
 }
 
 // ---------- Crossfade: fades new content in when `contentKey` changes (not on first mount) ----------
@@ -105,11 +110,17 @@ export function Crossfade({ contentKey, children, style, duration = motion.base 
   const changed = useRef(false);
   if (contentKey !== firstKey.current) changed.current = true;
   const entering = useMemo(
-    () => RFadeInDown.duration(duration).easing(EASE_OUT).withInitialValues({ opacity: 0, transform: [{ translateY: 6 }] }),
+    () =>
+      Platform.OS === 'web'
+        ? // Reanimated web treats withInitialValues as a custom keyframe and, when it ends, pins the
+          // element with position:absolute and a fixed size, so the content leaves the layout flow
+          // and siblings slide over it. A plain preset fade keeps it in the flow.
+          RFadeIn.duration(duration).easing(EASE_OUT)
+        : RFadeInDown.duration(duration).easing(EASE_OUT).withInitialValues({ opacity: 0, transform: [{ translateY: 6 }] }),
     [duration]
   );
   return (
-    <Animated.View key={String(contentKey)} entering={changed.current && !reduced ? entering : undefined} style={style}>
+    <Animated.View key={String(contentKey)} {...fadeAsOne} entering={changed.current && !reduced ? entering : undefined} style={style}>
       {children}
     </Animated.View>
   );
@@ -120,6 +131,74 @@ export function Crossfade({ contentKey, children, style, duration = motion.base 
 // `Tap` in components/ui.tsx is this component.
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
+// React Native Web ignores accessibilityState, so browsers' screen readers would not hear which
+// tab, option or checkbox is on. On the web the state goes out as the matching ARIA attribute.
+export function webAria(role: string | undefined, state: PressableProps['accessibilityState']): Record<string, boolean> | undefined {
+  if (Platform.OS !== 'web' || !state) return undefined;
+  const on = state.checked ?? state.selected;
+  if (typeof on !== 'boolean') return undefined;
+  if (role === 'tab') return { 'aria-selected': on };
+  if (role === 'checkbox' || role === 'radio' || role === 'switch') return { 'aria-checked': on };
+  if (role === 'button' || !role) return { 'aria-pressed': on };
+  return undefined;
+}
+
+// ---------- Hover feedback (web) ----------
+// Mouse users need to see what is clickable before they click. Pressables carry a
+// data-hover="<kind>" attribute and one shared stylesheet draws the hover state, so hovering
+// never re-renders anything and the change eases in with a CSS transition. Only devices with a
+// real hover (mouse, trackpad) get it; touch screens and native apps are unaffected.
+//   dim        default: a slight darkening, works on any colour or photo
+//   solid      filled buttons: a clearer darkening
+//   clear      outline/ghost buttons and text links: a faint forest wash
+//   clearLight the same on photos and dark surfaces: a faint white wash
+//   lift       cards: a deeper shadow and a firmer border
+//   chip       unselected chips, tiles and option cards: a firmer border and a trace of green,
+//              always quieter than the selected look (forest border or fill)
+//   row        list rows: a faint background
+//   field      text fields: a darker border while not focused
+//   none       no hover style
+export type HoverKind = 'dim' | 'solid' | 'clear' | 'clearLight' | 'lift' | 'chip' | 'row' | 'field' | 'none';
+
+const HOVER_CSS = `
+[data-hover] { transition: filter 160ms ease, background-color 160ms ease, border-color 160ms ease, box-shadow 200ms ease; }
+@media (hover: hover) and (pointer: fine) {
+  [data-hover="dim"]:not([aria-disabled="true"]):hover { filter: brightness(0.96); }
+  [data-hover="solid"]:not([aria-disabled="true"]):hover { filter: brightness(0.9); }
+  [data-hover="clear"]:not([aria-disabled="true"]):hover { background-color: rgba(24,59,39,0.07) !important; }
+  [data-hover="clearLight"]:not([aria-disabled="true"]):hover { background-color: rgba(255,255,255,0.18) !important; }
+  [data-hover="lift"]:not([aria-disabled="true"]):hover { box-shadow: 0 12px 30px rgba(31,61,43,0.13) !important; border-color: ${colors.lineStrong} !important; }
+  [data-hover="chip"]:not([aria-disabled="true"]):not([aria-pressed="true"]):not([aria-selected="true"]):not([aria-checked="true"]):hover { border-color: #A3AD9F !important; background-color: #FBFCFA !important; }
+  [data-hover="row"]:not([aria-disabled="true"]):hover { background-color: rgba(24,59,39,0.04) !important; }
+  [data-hover="field"]:not(:focus-within):hover { border-color: #6F6658 !important; }
+}
+`;
+
+if (Platform.OS === 'web' && typeof document !== 'undefined' && !document.getElementById('app-hover-style')) {
+  const el = document.createElement('style');
+  el.id = 'app-hover-style';
+  el.textContent = HOVER_CSS;
+  document.head.appendChild(el);
+}
+
+// Spread onto any View/Pressable: {...hoverProps('lift')}. Nothing on native.
+export const hoverProps = (kind: HoverKind = 'dim'): { dataSet?: Record<string, string> } =>
+  Platform.OS === 'web' && kind !== 'none' ? ({ dataSet: { hover: kind } } as object) : {};
+
+// React Native Web only fires onPress from the keyboard for buttons: it treats role="link" as a
+// native <a> that clicks itself, but without an href it renders a plain element and Enter does
+// nothing. Spread this onto link-role pressables so Enter opens them, as it does a real link.
+export function webLinkKeys(onPress: ((e: any) => void) | null | undefined, disabled?: boolean | null): Record<string, unknown> {
+  if (Platform.OS !== 'web' || !onPress) return {};
+  return {
+    onKeyDown: (e: { nativeEvent: KeyboardEvent; preventDefault?: () => void }) => {
+      if (disabled || e.nativeEvent.key !== 'Enter' || e.nativeEvent.repeat) return;
+      e.preventDefault?.();
+      onPress(e);
+    },
+  };
+}
+
 export function PressableScale({
   children,
   style,
@@ -129,13 +208,18 @@ export function PressableScale({
   haptic = true,
   scaleTo = 0.97,
   disabled,
+  hover = 'dim',
   ...rest
-}: Omit<PressableProps, 'style' | 'children'> & { style?: StyleProp<ViewStyle>; haptic?: boolean; scaleTo?: number; children: ReactNode }) {
+}: Omit<PressableProps, 'style' | 'children'> & { style?: StyleProp<ViewStyle>; haptic?: boolean; scaleTo?: number; hover?: HoverKind; children: ReactNode }) {
   const s = useSharedValue(1);
   const reduced = useReducedMotion();
   const anim = useAnimatedStyle(() => ({ transform: [{ scale: s.value }] }));
+  const role = rest.accessibilityRole ?? (rest.role as string | undefined);
   return (
     <AnimatedPressable
+      {...webAria(role, rest.accessibilityState)}
+      {...hoverProps(disabled ? 'none' : hover)}
+      {...(role === 'link' ? webLinkKeys(onPress, disabled) : {})}
       {...rest}
       disabled={disabled}
       onPressIn={(e) => {
@@ -173,7 +257,7 @@ export function Pop({ trigger, children, style, scale = 1.22 }: { trigger: unkno
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trigger]);
   const anim = useAnimatedStyle(() => ({ transform: [{ scale: s.value }] }));
-  return <Animated.View style={[style, anim]}>{children}</Animated.View>;
+  return <Animated.View {...fadeAsOne} style={[style, anim]}>{children}</Animated.View>;
 }
 
 // ---------- AnimatedNumber: counts up to `value` (prices, stats) ----------
@@ -277,14 +361,23 @@ export function Skeleton({ width, height = 14, radius = 8, style }: { width?: Vi
 export type SkeletonVariant = 'cards' | 'rows' | 'grid' | 'detail';
 
 export function SkeletonList({ variant = 'cards', count, style }: { variant?: SkeletonVariant; count?: number; style?: StyleProp<ViewStyle> }) {
-  const n = count ?? (variant === 'grid' ? 4 : variant === 'detail' ? 1 : 3);
+  // Grids match the real ones: two columns on phones, three or four in a desktop column, so
+  // nothing jumps when the content arrives.
+  // Estimated from the content column, then corrected to the real container width on layout.
+  const estimate = useContentWidth() - space.gutter * 2;
+  const [measured, setMeasured] = useState(0);
+  const avail = measured || estimate;
+  const cols = variant === 'grid' ? (avail >= 640 ? 4 : avail >= 480 ? 3 : 2) : 1;
+  const n = count ?? (variant === 'grid' ? cols * 2 : variant === 'detail' ? 1 : 3);
   const items = Array.from({ length: n }, (_, i) => i);
   let body: ReactNode;
   if (variant === 'grid') {
+    const gap = 14;
+    const itemW = Math.floor((avail - gap * (cols - 1)) / cols);
     body = (
-      <View style={sk.grid}>
+      <View style={[sk.grid, { columnGap: gap }]} onLayout={(e) => setMeasured(Math.floor(e.nativeEvent.layout.width))}>
         {items.map((i) => (
-          <View key={i} style={sk.gridItem}>
+          <View key={i} style={{ width: itemW }}>
             <Skeleton height={i % 4 === 1 ? 190 : 170} radius={radii.lg} />
             <Skeleton width="70%" height={14} style={{ marginTop: 12 }} />
             <Skeleton width="45%" height={11} style={{ marginTop: 8 }} />
@@ -337,8 +430,7 @@ export function SkeletonList({ variant = 'cards', count, style }: { variant?: Sk
 
 const sk = StyleSheet.create({
   band: { position: 'absolute', top: 0, bottom: 0, left: 0, width: SHIMMER_BAND },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 22 },
-  gridItem: { width: '48%' },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: 22 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 12 },
   card: { backgroundColor: colors.surface, borderRadius: radii.lg, borderWidth: 1, borderColor: colors.line, padding: 18, marginBottom: 12 },
 });

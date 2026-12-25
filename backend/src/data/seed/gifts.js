@@ -41,7 +41,7 @@ async function seed({ users }) {
         customer: sara._id,
         ...fromTemplate('blush-garden'),
         addOns: ['chocolates'],
-        card: { style: 'blush', to: 'Amna', message: 'Happy birthday to my favourite person! Wishing you a year as bright and lovely as you are. See you at dinner on Friday.', from: 'Sara' },
+        card: { style: 'blush', to: 'Amna', message: 'Happy birthday to my favourite person! Wishing you a year as bright and lovely as you are. See you at dinner!', from: 'Sara' },
         recipient: { name: 'Amna Ahmed', phone: '+92 301 5566778' },
         address: { line1: 'House 22, Street 11', area: 'F-10/3', city: 'islamabad', notes: 'Blue gate opposite the park' },
         delivery: { date: G.addDays(G.todayPK(), 3), window: 'afternoon' },

@@ -1,7 +1,7 @@
 import { Ionicons } from '@expo/vector-icons';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useIsFocused, useLocalSearchParams, usePreventRemove, useRouter } from 'expo-router';
 import { useEffect, useRef, useState } from 'react';
-import { BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { DateSlotPicker } from '@/components/bookings/DateSlotPicker';
@@ -9,14 +9,19 @@ import { InfoRow, Note, PriceBreakdown, PriceSkeleton, SelectPop, StepProgress }
 import { PhotoPicker } from '@/components/bookings/PhotoPicker';
 import { Gutter, Page, TopBar } from '@/components/layout';
 import { Animated, EASE_OUT, presets, Rise, useReducedMotion } from '@/components/motion';
-import { Avatar, Button, Card, ErrorState, Input, Loading, Pill, T, Tap } from '@/components/ui';
+import { Avatar, Button, Card, EmptyState, ErrorState, Input, Loading, Pill, T, Tap } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useFetch } from '@/hooks/useFetch';
 import { useKeyboardVisible } from '@/hooks/useKeyboardVisible';
+import { useStepHistory } from '@/hooks/useStepHistory';
+import { useWide } from '@/hooks/useWide';
+import { showAlert } from '@/lib/alert';
 import { api, ApiError } from '@/lib/api';
-import { cacheKey, prefetch, writeCache } from '@/lib/cache';
-import { Booking, Catalog, dayLabel, Estimate, formatPKR, GardenerOption, GardenSize, SIZE_LABEL, slotStartMs } from '@/lib/bookings';
+import { cacheKey, invalidate, prefetch, writeCache } from '@/lib/cache';
+import { Booking, Catalog, dayLabel, Estimate, formatPKR, GardenerOption, GardenSize, SIZE_LABEL, slotStartMs, visitRange } from '@/lib/bookings';
 import { cityName, SPACE_META } from '@/lib/constants';
+import { useLeaveGuard } from '@/lib/leaveGuard';
+import type { Address } from '@/lib/types';
 import { colors, fonts, motion, radius, shadow, space } from '@/theme';
 
 const STEPS = ['Service', 'Gardener', 'Date & time', 'Address', 'Garden details', 'Price estimate', 'Review'];
@@ -27,8 +32,14 @@ export default function BookService() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const keyboardUp = useKeyboardVisible();
+  const { width } = useWindowDimensions();
+  // Phone-width browsers: a shorter Confirm label, so the total beside Back isn't cut off.
+  const compact = Platform.OS === 'web' && width < 480;
+  const wide = useWide();
   const { user } = useAuth();
-  const { service: preset } = useLocalSearchParams<{ service?: string }>();
+  const isCustomer = user?.role === 'customer';
+  // `again`: a declined or cancelled booking to copy the details from.
+  const { service: preset, again } = useLocalSearchParams<{ service?: string; again?: string }>();
   const catalog = useFetch<Catalog>('/bookings/services');
   const addresses = user?.addresses ?? [];
   const defaultAddress = addresses.find((a) => a.isDefault) ?? addresses[0];
@@ -36,8 +47,9 @@ export default function BookService() {
   const [step, setStep] = useState(0);
   const [serviceId, setServiceId] = useState<string | null>(preset ?? null);
   const [gardener, setGardener] = useState<GardenerOption | null>(null); // null = any available gardener
-  const [date, setDate] = useState<string | null>(null);
-  const [slot, setSlot] = useState<string | null>(null);
+  // Free times belong to a gardener, or to a city for "any available gardener", so each keeps its
+  // own choice: switching the address to another city and back finds the day and time still there.
+  const [times, setTimes] = useState<Record<string, { date: string | null; slot: string | null }>>({});
   const [addressId, setAddressId] = useState<string | null>(defaultAddress?.id ?? null);
   const [size, setSize] = useState<GardenSize>(user?.garden?.size ?? 'small');
   const [notes, setNotes] = useState('');
@@ -51,14 +63,51 @@ export default function BookService() {
   const [estimateError, setEstimateError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const inFlight = useRef(false);
+
+  // Browsers: the browser's Back button steps back through the wizard (see useStepHistory).
+  const focused = useIsFocused();
+  const stepHistory = useStepHistory(step, focused, () => back());
+  // Leaving part-way any other way (a sidebar link, a reload, closing the tab) would drop every
+  // choice and uploaded photo, so ask first, as the decor planner does. Only while in view.
+  const [leaving, setLeaving] = useState(false);
+  const partWay = Platform.OS === 'web' && step > 0 && !leaving && focused;
+  const askToLeave = (leave: () => void) =>
+    showAlert('Leave this booking?', 'Your choices so far won’t be saved.', [
+      { text: 'Keep booking', style: 'cancel' },
+      { text: 'Leave', style: 'destructive', onPress: leave },
+    ]);
+  const allowLeave = usePreventRemove(partWay, ({ repeat }) =>
+    askToLeave(() => {
+      // Take the wizard's own history entry away first, so the router's Back/Forward
+      // bookkeeping lines up with the browser's again.
+      stepHistory.release().then(() => {
+        setLeaving(true);
+        repeat();
+      });
+    })
+  );
+  // Sidebar links open on top of this screen instead of removing it, so they ask through this.
+  useLeaveGuard(partWay, askToLeave);
 
   const address = addresses.find((a) => a.id === addressId) ?? null;
   const city = address?.city ?? defaultAddress?.city ?? user?.city ?? 'islamabad';
-  const gardeners = useFetch<{ gardeners: GardenerOption[] }>('/bookings/gardeners', { city });
+  const gardeners = useFetch<{ city: string; gardeners: GardenerOption[] }>(isCustomer ? '/bookings/gardeners' : null, { city });
+  // Null while another city's gardeners load (useFetch keeps the previous city's until then).
+  const cityGardeners = gardeners.data?.city === city ? gardeners.data.gardeners : null;
   const service = catalog.data?.services.find((s) => s.id === serviceId) ?? null;
+  // Nobody serves this city, so no time can be picked and an open request can't be sent.
+  const noGardeners = cityGardeners?.length === 0;
+  const elsewhere = addresses.filter((a) => a.city !== city);
   const gardenerId = gardener?.id ?? '';
+  const timesFor = gardenerId || city;
+  const { date, slot } = times[timesFor] ?? { date: null, slot: null };
+  const setTime = (d: string | null, s: string | null) => setTimes((t) => ({ ...t, [timesFor]: { date: d, slot: s } }));
   const outsideCity = !!gardener && !gardener.serviceAreas.includes(city);
   const slotDef = catalog.data?.slots.find((s) => s.id === slot);
+  // How long the visit takes, which decides the start times it fits (sent with every free-times request).
+  const hours = (service?.durationHours ?? 2) + (addOns.includes('extra-hour') ? 1 : 0);
+  const visitQuery = { serviceId: serviceId ?? undefined, addOns: [...addOns].sort().join(',') || undefined };
   const cutoffHours = catalog.data?.changeCutoffHours ?? 12;
   const soon = !!date && !!slotDef && slotStartMs(date, slotDef.start) - Date.now() < cutoffHours * 3600000;
 
@@ -70,20 +119,28 @@ export default function BookService() {
   // A newly added address (from the address form) becomes the visit address.
   const addressCount = useRef(addresses.length);
   useEffect(() => {
-    if (addresses.length > addressCount.current) setAddressId(addresses[addresses.length - 1].id);
+    if (addresses.length > addressCount.current) {
+      setAddressId(addresses[addresses.length - 1].id);
+      // "Please add the address" no longer applies.
+      setError(null);
+    }
     addressCount.current = addresses.length;
   }, [addresses]);
 
-  // Free times for "any gardener" depend on the city, so a new city needs a new time.
-  const lastCity = useRef(city);
+  // Booking again: fill in the earlier booking's details once (it is cached when coming from its page).
+  const earlier = useFetch<{ booking: Booking }>(isCustomer && again ? `/bookings/${again}` : null).data?.booking;
+  const copied = useRef(false);
   useEffect(() => {
-    if (city === lastCity.current) return;
-    lastCity.current = city;
-    if (!gardenerId) {
-      setDate(null);
-      setSlot(null);
-    }
-  }, [city, gardenerId]);
+    if (copied.current || !earlier || !catalog.data) return;
+    copied.current = true;
+    setServiceId(earlier.service.id);
+    setSize(earlier.size);
+    setNotes(earlier.notes);
+    setPhotos(earlier.photos);
+    setAddOns(catalog.data.addOns.filter((a) => earlier.addOns.includes(a.name)).map((a) => a.id));
+    const same = addresses.find((a) => a.line1 === earlier.address.line1 && a.city === earlier.address.city);
+    if (same) setAddressId(same.id);
+  }, [earlier, catalog.data, addresses]);
 
   const quoteKey = JSON.stringify([serviceId, size, addOns, date, gardenerId, addressId]);
   const estimate = quote?.key === quoteKey ? quote.estimate : null;
@@ -96,6 +153,8 @@ export default function BookService() {
   if (visit.current.step !== step) visit.current = { step, key: quoteKey, n: visit.current.n + 1 };
   const shownQuote = estimate || (quote && (quote.visit === visit.current.n || quote.key === visit.current.key)) ? quote : null;
 
+  // Bumped by "Try again" when the estimate couldn't be loaded.
+  const [retry, setRetry] = useState(0);
   // Server-side estimate whenever the inputs change on the last two steps (not again for the same choices).
   useEffect(() => {
     setEstimateError(null);
@@ -109,17 +168,20 @@ export default function BookService() {
     };
     // quoteKey stands for serviceId, size, addOns, date, gardenerId and addressId.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step, quoteKey]);
+  }, [step, quoteKey, retry]);
 
   function back() {
     setError(null);
     if (step > 0) setStep(step - 1);
-    else router.back();
+    // Opened directly (a link or a reload), there is no screen to go back to.
+    else if (router.canGoBack()) router.back();
+    else router.replace('/services');
   }
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      if (step === 0) return false;
+      // Not while another screen (the address form) is open on top: Back belongs to that one.
+      if (!focused || step === 0) return false;
       back();
       return true;
     });
@@ -128,12 +190,14 @@ export default function BookService() {
 
   function problem(s: number): string | null {
     if (s === 0 && !service) return 'Please choose a service to continue.';
+    if (s === 1 && noGardeners) return `No gardeners work in ${cityName(city)} yet. Please choose or add an address in another city.`;
     if (s === 2 && !date) return 'Please choose a day for the visit.';
     if (s === 2 && !slot) return 'Please choose a time slot.';
     if (s === 3) {
       if (!address) return addresses.length ? 'Please choose the address for the visit.' : 'Please add the address for the visit.';
       if (outsideCity) return `${gardener!.name} doesn’t work in ${cityName(city)}. Choose another address or go back and pick another gardener.`;
-      if (!date || !slot) return `Times differ in ${cityName(city)}. Please go back and pick a time again.`;
+      if (noGardeners) return `No gardeners work in ${cityName(city)} yet. Please choose another address.`;
+      if (!date || !slot) return `Free times differ in ${cityName(city)}. Please go back and pick a day and time there.`;
     }
     if (s === 4) {
       if (uploading) return 'Please wait for your photos to finish uploading.';
@@ -156,6 +220,8 @@ export default function BookService() {
   }
 
   async function confirm() {
+    // A second click while the first request is on its way would book twice.
+    if (inFlight.current) return;
     for (let s = 0; s < 6; s++) {
       const p = problem(s);
       if (p) {
@@ -163,6 +229,7 @@ export default function BookService() {
         return setError(p);
       }
     }
+    inFlight.current = true;
     setSubmitting(true);
     setError(null);
     try {
@@ -174,20 +241,54 @@ export default function BookService() {
       // 'View booking' open with no loading state. (The POST's invalidation already ran before
       // this resolved, so the entry stays fresh.)
       writeCache(cacheKey(`/bookings/${r.booking.id}`), { booking: r.booking });
+      setLeaving(true);
+      allowLeave();
+      // The success screen takes this screen's place in the browser history, not the wizard's
+      // extra step entry (Back from it then returns to where the booking was started).
+      await stepHistory.release();
       router.replace({ pathname: '/services/success', params: { id: r.booking.id } });
     } catch (e: any) {
-      // The slot was taken meanwhile: send them back to pick another time.
-      if (e instanceof ApiError && e.status === 409 && !/already have a visit/.test(e.message)) {
-        setSlot(null);
+      if (e instanceof ApiError && e.status === 409) {
+        // The free times on this device are out of date.
+        invalidate('/bookings');
+      }
+      // The slot was taken meanwhile, or an extra hour no longer fits: back to pick another time.
+      if (e instanceof ApiError && ((e.status === 409 && e.code !== 'duplicate' && !/already have a visit/.test(e.message)) || /pick another (slot|day)/.test(e.message))) {
+        setTime(date, null);
         setStep(2);
       }
       setError(e.message);
     } finally {
+      inFlight.current = false;
       setSubmitting(false);
     }
   }
 
   if (!user) return null;
+  if (!isCustomer) {
+    return (
+      <Page>
+        <TopBar title="Book a gardener" />
+        <EmptyState icon="lock-closed-outline" title="For home owners" text="Only home owners can book garden visits." action={user.role === 'decorator' ? 'Go to your dashboard' : 'Open garden visits'} onAction={() => router.replace(user.role === 'decorator' ? '/pro' : '/services')} />
+      </Page>
+    );
+  }
+
+  const priceProblem = estimateError ? (
+    <View>
+      <Note tone="error" text={estimateError} />
+      <Button title="Try again" kind="secondary" small icon="refresh" onPress={() => setRetry((n) => n + 1)} style={{ alignSelf: 'flex-start', marginTop: 12 }} />
+    </View>
+  ) : null;
+  const pickAddress = (a: Address) => {
+    setAddressId(a.id);
+    setError(null);
+  };
+
+  // What's been chosen so far, for the desktop footer. The day and time wrap as one piece.
+  const summary = [service?.name, step > 1 ? (gardener ? gardener.name : null) : null, step > 2 && date && slotDef ? `${dayLabel(date)}, ${slotDef.startLabel}`.replace(/ /g, '\u00a0') : null]
+    .filter(Boolean)
+    .join(' · ');
 
   const footer = (
     <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
@@ -198,11 +299,31 @@ export default function BookService() {
         </Rise>
       )}
       <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
+        {/* Desktop: a running summary on the left and sized buttons on the right, rather than
+            one bar stretched across the whole column. */}
+        {wide && (
+          <View style={{ flex: 1, minWidth: 0 }}>
+            {summary ? (
+              <>
+                <T variant="caption">Your booking</T>
+                <T variant="bodyStrong" numberOfLines={2}>{summary}</T>
+              </>
+            ) : (
+              <T variant="caption">Step {step + 1} of {STEPS.length} · {STEPS[step]}</T>
+            )}
+          </View>
+        )}
         {step > 0 && <Button title="Back" kind="outline" onPress={back} style={{ paddingHorizontal: 18 }} />}
         {step < STEPS.length - 1 ? (
-          <Button title={step === 5 && estimate ? `Continue · ${formatPKR(estimate.total)}` : 'Continue'} iconRight="arrow-forward" onPress={next} style={{ flex: 1 }} disabled={!catalog.data} />
+          <Button title={step === 5 && estimate ? `Continue · ${formatPKR(estimate.total)}` : 'Continue'} iconRight="arrow-forward" onPress={next} style={wide ? styles.mainWide : { flex: 1 }} disabled={!catalog.data} />
         ) : (
-          <Button title={estimate ? `Confirm booking · ${formatPKR(estimate.total)}` : 'Confirm booking'} icon="checkmark-circle-outline" loading={submitting} onPress={confirm} style={{ flex: 1 }} />
+          <Button
+            title={estimate ? `${compact ? 'Confirm' : 'Confirm booking'} · ${formatPKR(estimate.total)}` : 'Confirm booking'}
+            icon={compact ? undefined : 'checkmark-circle-outline'}
+            loading={submitting}
+            onPress={confirm}
+            style={wide ? styles.mainWide : { flex: 1 }}
+          />
         )}
       </View>
     </View>
@@ -287,41 +408,51 @@ export default function BookService() {
               <T variant="title">Who should come?</T>
               <T variant="body" color={colors.muted} style={{ marginTop: 6 }}>Gardeners who work in {cityName(city)}.</T>
               <View style={{ gap: 12, marginTop: 18 }}>
-                <Tap
-                  onPressIn={() => prefetch('/bookings/days', { city })}
-                  onPress={() => { setGardener(null); setDate(null); setSlot(null); }}
-                  scaleTo={0.985}
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: !gardenerId }}
-                  style={[styles.choice, !gardenerId && styles.choiceOn]}
-                >
-                  <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
-                    <View style={[styles.choiceIcon, !gardenerId && { backgroundColor: colors.forest }]}>
-                      <Ionicons name="people-outline" size={21} color={!gardenerId ? colors.white : colors.forest} />
+                {!noGardeners && (
+                  <Tap
+                    onPressIn={() => prefetch('/bookings/days', { city, ...visitQuery })}
+                    onPress={() => setGardener(null)}
+                    scaleTo={0.985}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: !gardenerId }}
+                    style={[styles.choice, !gardenerId && styles.choiceOn]}
+                  >
+                    <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
+                      <View style={[styles.choiceIcon, !gardenerId && { backgroundColor: colors.forest }]}>
+                        <Ionicons name="people-outline" size={21} color={!gardenerId ? colors.white : colors.forest} />
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <T variant="subheading">Any available gardener</T>
+                        <T variant="caption" style={{ marginTop: 2 }}>Shared with gardeners nearby. The first to accept is assigned. Most times available.</T>
+                      </View>
+                      <Radio on={!gardenerId} />
                     </View>
-                    <View style={{ flex: 1 }}>
-                      <T variant="subheading">Any available gardener</T>
-                      <T variant="caption" style={{ marginTop: 2 }}>Shared with gardeners nearby. The first to accept is assigned. Most times available.</T>
-                    </View>
-                    <Radio on={!gardenerId} />
-                  </View>
-                </Tap>
-                {outsideCity && <Note tone="error" text={`${gardener!.name} doesn’t work in ${cityName(city)}, the city of your visit address. Pick any available gardener or someone below.`} />}
-                {gardeners.loading && !gardeners.data ? (
-                  <Loading variant="cards" count={2} />
-                ) : gardeners.error && !gardeners.data ? (
+                  </Tap>
+                )}
+                {outsideCity && !noGardeners && <Note tone="error" text={`${gardener!.name} doesn’t work in ${cityName(city)}, the city of your visit address. Pick any available gardener or someone below.`} />}
+                {!cityGardeners && gardeners.error ? (
                   <ErrorState message={gardeners.error} onRetry={gardeners.refresh} />
-                ) : !gardeners.data?.gardeners.length ? (
-                  <Note text={`No gardeners list ${cityName(city)} in their service areas yet. You can still send an open request.`} />
+                ) : !cityGardeners ? (
+                  <Loading variant="cards" count={2} />
+                ) : noGardeners ? (
+                  <View style={{ gap: 12 }}>
+                    <Note tone="error" text={`No gardeners work in ${cityName(city)} yet, so visits there can’t be booked for now.`} />
+                    {/* The address step comes later, so the other saved addresses are offered here. */}
+                    {elsewhere.length > 0 && <T variant="label" style={{ marginTop: 8 }}>Use another saved address</T>}
+                    {elsewhere.map((a) => (
+                      <AddressOption key={a.id} address={a} on={false} onPress={() => pickAddress(a)} />
+                    ))}
+                    <Button title="Add an address in another city" icon="add" kind="outline" small onPress={() => router.push('/settings/address-form')} style={{ alignSelf: 'flex-start' }} />
+                  </View>
                 ) : (
-                  gardeners.data.gardeners.map((g, i) => {
+                  cityGardeners.map((g, i) => {
                     const on = g.id === gardenerId;
                     return (
                       <Rise key={g.id} index={i + 1}>
                         <Tap
                           // Their free days load while the finger is down, so the next step opens filled in.
-                          onPressIn={() => prefetch('/bookings/days', { gardenerId: g.id })}
-                          onPress={() => { setGardener(g); setDate(null); setSlot(null); }}
+                          onPressIn={() => prefetch('/bookings/days', { gardenerId: g.id, ...visitQuery })}
+                          onPress={() => setGardener(g)}
                           scaleTo={0.985}
                           accessibilityRole="radio"
                           accessibilityState={{ checked: on }}
@@ -341,7 +472,7 @@ export default function BookService() {
                           <View style={styles.gStats}>
                             <GStat value={String(g.completedJobs)} label="Jobs done" />
                             <GStat value={String(g.upcomingJobs)} label="Booked" />
-                            <GStat value={g.serviceAreas.map(cityName).join(', ')} label="Areas" />
+                            <GStat value={g.serviceAreas.map(cityName).join(', ')} label={g.serviceAreas.length === 1 ? 'Area' : 'Areas'} wide />
                           </View>
                           {!!g.bio && <T variant="caption" color={colors.text} style={{ marginTop: 10 }} numberOfLines={on ? undefined : 2}>{g.bio}</T>}
                           {g.skills.length > 0 && (
@@ -381,13 +512,12 @@ export default function BookService() {
                 </T>
               </Gutter>
               <DateSlotPicker
-                target={gardenerId ? { gardenerId } : { city }}
+                target={{ ...(gardenerId ? { gardenerId } : { city }), ...visitQuery }}
                 date={date}
                 slot={slot}
                 inset={space.gutter}
                 onChange={(d, s) => {
-                  setDate(d);
-                  setSlot(s);
+                  setTime(d, s);
                   setError(null);
                 }}
               />
@@ -405,34 +535,17 @@ export default function BookService() {
                   const outside = !!gardener && !gardener.serviceAreas.includes(a.city);
                   return (
                     <Rise key={a.id} index={i}>
-                      <Tap
-                        onPress={() => { setAddressId(a.id); setError(null); }}
-                        scaleTo={0.985}
-                        accessibilityRole="radio"
-                        accessibilityState={{ checked: on }}
-                        style={[styles.choice, on && styles.choiceOn]}
-                      >
-                        <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
-                          <View style={[styles.choiceIcon, on && { backgroundColor: colors.forest }]}>
-                            <Ionicons name={a.label === 'Work' ? 'briefcase-outline' : a.label === 'Home' ? 'home-outline' : 'location-outline'} size={20} color={on ? colors.white : colors.forest} />
-                          </View>
-                          <View style={{ flex: 1 }}>
-                            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                              <T variant="subheading">{a.label}</T>
-                              {a.isDefault && <Pill label="Default" bg={colors.sage} />}
-                            </View>
-                            <T variant="body" style={{ fontSize: 14.5, lineHeight: 21 }}>{a.line1}</T>
-                            <T variant="caption">{[a.area, cityName(a.city)].filter(Boolean).join(', ')}</T>
-                            {outside && <T variant="caption" color={colors.danger} style={{ marginTop: 4, fontFamily: fonts.medium }}>{gardener!.name.split(' ')[0]} doesn’t work in {cityName(a.city)}</T>}
-                          </View>
-                          <Radio on={on} />
-                        </View>
-                      </Tap>
+                      <AddressOption
+                        address={a}
+                        on={on}
+                        onPress={() => pickAddress(a)}
+                        warning={outside ? `${gardener!.name.split(' ')[0]} doesn’t work in ${cityName(a.city)}` : on && noGardeners ? `No gardeners work in ${cityName(a.city)} yet` : undefined}
+                      />
                     </Rise>
                   );
                 })}
               </View>
-              <Button title="Add a new address" icon="add" kind="outline" onPress={() => router.push('/settings/address-form')} style={{ marginTop: 16 }} />
+              <Button title="Add a new address" icon="add" kind="outline" onPress={() => router.push('/settings/address-form')} style={[{ marginTop: 16 }, wide && { alignSelf: 'flex-start', paddingHorizontal: 22 }]} />
             </Gutter>
           )}
 
@@ -482,7 +595,15 @@ export default function BookService() {
               <T variant="caption" color={notes.length > NOTES_MAX - 50 ? colors.terracotta : colors.muted} style={{ textAlign: 'right', marginTop: 4, fontVariant: ['tabular-nums'] }}>{notes.length}/{NOTES_MAX}</T>
               <T variant="label" style={{ marginTop: 14 }}>Garden photos <Text style={{ color: colors.muted, fontFamily: fonts.regular }}>(optional)</Text></T>
               <T variant="caption" style={{ marginTop: 2, marginBottom: 12 }}>Photos help your gardener bring the right tools and plants.</T>
-              <PhotoPicker photos={photos} onChange={setPhotos} onBusy={setUploading} />
+              <PhotoPicker
+                photos={photos}
+                onChange={setPhotos}
+                onBusy={(busy) => {
+                  setUploading(busy);
+                  // "Please wait for your photos" no longer applies once they're in.
+                  if (!busy) setError(null);
+                }}
+              />
             </Gutter>
           )}
 
@@ -521,8 +642,8 @@ export default function BookService() {
                 })}
               </View>
               <Card style={{ marginTop: 20 }}>
-                {estimateError ? (
-                  <Note tone="error" text={estimateError} />
+                {priceProblem ? (
+                  priceProblem
                 ) : shownQuote ? (
                   // Stays mounted while extras change, so lines fade in/out and the total counts to the new figure.
                   <PriceBreakdown estimate={shownQuote.estimate} updating={!estimate} />
@@ -540,9 +661,9 @@ export default function BookService() {
               <T variant="title">Check and confirm</T>
               <Card style={{ marginTop: 18 }} padded={false}>
                 <View style={{ paddingHorizontal: 16 }}>
-                  <InfoRow icon={service?.icon ?? 'leaf-outline'} label="Service" value={service?.name ?? ''} sub={`About ${service?.durationHours} hours`} right={<Edit onPress={() => goTo(0)} />} />
-                  <InfoRow icon="person-outline" label="Gardener" value={gardener?.name ?? 'Any available gardener'} sub={gardener ? `${gardener.experienceYears} yrs experience` : 'First to accept is assigned'} right={<Edit onPress={() => goTo(1)} />} />
-                  <InfoRow icon="calendar-outline" label="When" value={date && slotDef ? `${dayLabel(date)}, ${slotDef.startLabel}` : ''} sub={slotDef?.label} right={<Edit onPress={() => goTo(2)} />} />
+                  <InfoRow icon={service?.icon ?? 'leaf-outline'} label="Service" value={service?.name ?? ''} sub={`About ${hours} hours`} right={<Edit onPress={() => goTo(0)} />} />
+                  <InfoRow icon="person-outline" label="Gardener" value={gardener?.name ?? 'Any available gardener'} sub={gardener ? (gardener.experienceYears ? `${gardener.experienceYears} yrs experience` : 'New on the platform') : 'First to accept is assigned'} right={<Edit onPress={() => goTo(1)} />} />
+                  <InfoRow icon="calendar-outline" label="When" value={date && slotDef ? `${dayLabel(date)}, ${slotDef.startLabel}` : ''} sub={slotDef && visitRange(slotDef.start, hours)} right={<Edit onPress={() => goTo(2)} />} />
                   <InfoRow icon="location-outline" label="Address" value={address ? `${address.label} · ${address.line1}` : ''} sub={address ? [address.area, cityName(address.city)].filter(Boolean).join(', ') : undefined} right={<Edit onPress={() => goTo(3)} />} />
                   <InfoRow
                     icon="leaf-outline"
@@ -555,7 +676,7 @@ export default function BookService() {
                 </View>
               </Card>
               <Card style={{ marginTop: 14 }}>
-                {estimateError ? <Note tone="error" text={estimateError} /> : shownQuote ? <PriceBreakdown estimate={shownQuote.estimate} updating={!estimate} /> : <PriceSkeleton />}
+                {priceProblem ? priceProblem : shownQuote ? <PriceBreakdown estimate={shownQuote.estimate} updating={!estimate} /> : <PriceSkeleton />}
               </Card>
               <Note
                 style={{ marginTop: 14 }}
@@ -586,10 +707,33 @@ function Radio({ on }: { on: boolean }) {
   );
 }
 
-function GStat({ value, label }: { value: string; label: string }) {
+function AddressOption({ address: a, on, onPress, warning }: { address: Address; on: boolean; onPress: () => void; warning?: string }) {
   return (
-    <View style={{ flex: 1 }}>
-      <T variant="bodyStrong" numberOfLines={1} style={{ fontFamily: fonts.semibold }}>{value}</T>
+    <Tap onPress={onPress} scaleTo={0.985} accessibilityRole="radio" accessibilityState={{ checked: on }} style={[styles.choice, on && styles.choiceOn]}>
+      <View style={{ flexDirection: 'row', gap: 14, alignItems: 'center' }}>
+        <View style={[styles.choiceIcon, on && { backgroundColor: colors.forest }]}>
+          <Ionicons name={a.label === 'Work' ? 'briefcase-outline' : a.label === 'Home' ? 'home-outline' : 'location-outline'} size={20} color={on ? colors.white : colors.forest} />
+        </View>
+        <View style={{ flex: 1 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+            <T variant="subheading">{a.label}</T>
+            {a.isDefault && <Pill label="Default" bg={colors.sage} />}
+          </View>
+          <T variant="body" style={{ fontSize: 14.5, lineHeight: 21 }}>{a.line1}</T>
+          <T variant="caption">{[a.area, cityName(a.city)].filter(Boolean).join(', ')}</T>
+          {!!warning && <T variant="caption" color={colors.danger} style={{ marginTop: 4, fontFamily: fonts.medium }}>{warning}</T>}
+        </View>
+        <Radio on={on} />
+      </View>
+    </Tap>
+  );
+}
+
+// `wide`: the service areas, which get more room and a second line rather than a cut-off name.
+function GStat({ value, label, wide }: { value: string; label: string; wide?: boolean }) {
+  return (
+    <View style={{ flex: wide ? 1.8 : 1 }}>
+      <T variant="bodyStrong" numberOfLines={wide ? 2 : 1} style={{ fontFamily: fonts.semibold }}>{value}</T>
       <T variant="caption">{label}</T>
     </View>
   );
@@ -622,4 +766,5 @@ const styles = StyleSheet.create({
   addIcon: { width: 38, height: 38, borderRadius: 12, backgroundColor: colors.sageSoft, alignItems: 'center', justifyContent: 'center' },
   check: { width: 22, height: 22, borderRadius: 7, borderWidth: 2, borderColor: colors.faint, alignItems: 'center', justifyContent: 'center' },
   checkOn: { backgroundColor: colors.forest, borderColor: colors.forest },
+  mainWide: { minWidth: 260 },
 });

@@ -1,7 +1,10 @@
 // Ceremony decor reference data: event types, venues, themes, decor elements and
 // flower prices. Prices are typical Islamabad/Rawalpindi market rates in PKR.
 
+// budget.default covers the event's `defaults` for the planner's starting 150 guests with its
+// best-match theme, in any city and month, so an untouched plan never starts over budget.
 const EVENT_TYPES = [
+
   {
     id: 'mehndi',
     label: 'Mehndi',
@@ -15,8 +18,8 @@ const EVENT_TYPES = [
     label: 'Nikah',
     icon: 'heart-outline',
     description: 'A calm, elegant ceremony with soft florals and a phoolon ki chadar.',
-    budget: { min: 60000, max: 1000000, default: 200000 },
-    defaults: [['stage', 'arch-frame'], ['entrance', 'fresh-arch'], ['aisle', 'petal-path'], ['petals', 'chadar'], ['centrepieces', 'low-bowl']],
+    budget: { min: 60000, max: 1000000, default: 300000 },
+    defaults: [['stage', 'drapes'], ['entrance', 'fresh-arch'], ['aisle', 'petal-path'], ['petals', 'chadar'], ['centrepieces', 'low-bowl']],
   },
   {
     id: 'baraat',
@@ -31,7 +34,7 @@ const EVENT_TYPES = [
     label: 'Walima',
     icon: 'restaurant-outline',
     description: 'A refined reception with a statement stage and graceful centrepieces.',
-    budget: { min: 150000, max: 2500000, default: 500000 },
+    budget: { min: 150000, max: 2500000, default: 600000 },
     defaults: [['stage', 'floral-wall'], ['entrance', 'pillars'], ['ceiling', 'hanging'], ['centrepieces', 'tall-vase'], ['photobooth', 'floral-frame']],
   },
   {
@@ -39,7 +42,7 @@ const EVENT_TYPES = [
     label: 'Engagement',
     icon: 'diamond-outline',
     description: 'An intimate ring ceremony with a backdrop and a photo corner.',
-    budget: { min: 40000, max: 800000, default: 150000 },
+    budget: { min: 40000, max: 800000, default: 250000 },
     defaults: [['stage', 'drapes'], ['entrance', 'pillars'], ['centrepieces', 'low-bowl'], ['photobooth', 'floral-frame']],
   },
   {
@@ -47,7 +50,7 @@ const EVENT_TYPES = [
     label: 'Birthday',
     icon: 'gift-outline',
     description: 'A cheerful party at home or in a hall, with a photo wall and table flowers.',
-    budget: { min: 15000, max: 300000, default: 50000 },
+    budget: { min: 15000, max: 300000, default: 120000 },
     defaults: [['stage', 'drapes'], ['centrepieces', 'candle-ring'], ['photobooth', 'floral-frame']],
   },
   {
@@ -55,7 +58,7 @@ const EVENT_TYPES = [
     label: 'Anniversary',
     icon: 'heart-circle-outline',
     description: 'A romantic dinner or family gathering with candles and roses.',
-    budget: { min: 20000, max: 400000, default: 60000 },
+    budget: { min: 20000, max: 400000, default: 120000 },
     defaults: [['stage', 'drapes'], ['aisle', 'petal-path'], ['centrepieces', 'candle-ring']],
   },
   {

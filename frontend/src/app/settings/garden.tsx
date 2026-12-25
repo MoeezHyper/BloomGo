@@ -5,11 +5,15 @@ import { Gutter, Page, TopBar } from '@/components/layout';
 import { CityField, OptionCard, Segmented } from '@/components/pickers';
 import { Button, Chip, FadeIn, T } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
+import { useWide } from '@/hooks/useWide';
 import { useToast } from '@/context/ToastContext';
 import { api } from '@/lib/api';
 import { COLOR_SWATCH, SPACE_META, SUN_META } from '@/lib/constants';
 import type { Garden, SpaceType, Sunlight, User } from '@/lib/types';
 import { colors, fonts } from '@/theme';
+
+// The web switch ignores thumbColor when on and uses its own teal; match the app's green.
+const WEB_THUMB = { activeThumbColor: colors.forest } as object;
 
 const GOALS = [
   { key: 'colour', label: 'Lots of colour' },
@@ -35,6 +39,8 @@ export default function GardenProfile() {
   const toast = useToast();
   const { user, setUser } = useAuth();
   const { onboarding } = useLocalSearchParams<{ onboarding?: string }>();
+  // Desktop: the four places sit in one row, and the save button is sized, not a full-width bar.
+  const wide = useWide();
   const g = user?.garden;
   const [form, setForm] = useState<Garden>({
     city: g?.city ?? user?.city ?? 'islamabad',
@@ -51,13 +57,17 @@ export default function GardenProfile() {
   const set = <K extends keyof Garden>(k: K, v: Garden[K]) => setForm((f) => ({ ...f, [k]: v }));
   const toggleIn = (k: 'preferredColors' | 'goals', v: string) => setForm((f) => ({ ...f, [k]: f[k].includes(v) ? f[k].filter((x) => x !== v) : [...f[k], v] }));
 
+  // Opened directly (reload or deep link on web) there is no screen to go back to, so go home.
+  const leave = () => (router.canGoBack() ? router.back() : router.replace('/'));
+
   async function save() {
+    if (saving) return;
     setSaving(true);
     try {
       const r = await api<{ user: User }>('/profile/garden', { method: 'PUT', body: form });
       setUser(r.user);
-      toast('Garden saved — your recommendations are updated 🌱');
-      router.back();
+      toast('Garden saved. Your flower picks are updated.');
+      leave();
     } catch (e: any) {
       toast(e.message, 'error');
     } finally {
@@ -71,7 +81,7 @@ export default function GardenProfile() {
         title={onboarding ? undefined : 'Garden profile'}
         right={
           onboarding ? (
-            <Pressable onPress={() => router.back()} hitSlop={10} accessibilityRole="button">
+            <Pressable onPress={leave} hitSlop={10} accessibilityRole="button">
               <T style={{ fontFamily: fonts.semibold, fontSize: 15 }} color={colors.forest}>Skip</T>
             </Pressable>
           ) : undefined
@@ -92,7 +102,7 @@ export default function GardenProfile() {
 
         <Section title="Where do you garden?">
           <View style={{ gap: 10 }}>
-            {[(['indoor', 'balcony'] as SpaceType[]), (['rooftop', 'lawn'] as SpaceType[])].map((row) => (
+            {(wide ? [['indoor', 'balcony', 'rooftop', 'lawn'] as SpaceType[]] : [(['indoor', 'balcony'] as SpaceType[]), (['rooftop', 'lawn'] as SpaceType[])]).map((row) => (
               <View key={row.join()} style={{ flexDirection: 'row', gap: 10 }}>
                 {row.map((k) => (
                   <OptionCard key={k} icon={SPACE_META[k].icon} title={SPACE_META[k].label} hint={SPACE_META[k].hint} active={form.spaceType === k} onPress={() => set('spaceType', k)} />
@@ -150,7 +160,7 @@ export default function GardenProfile() {
             <T variant="bodyStrong">Pets at home</T>
             <T variant="caption">We’ll flag flowers that are toxic to cats & dogs</T>
           </View>
-          <Switch value={form.hasPets} onValueChange={(v) => set('hasPets', v)} trackColor={{ true: colors.forestSoft, false: colors.lineStrong }} thumbColor={form.hasPets ? colors.forest : colors.white} accessibilityLabel="Pets at home" />
+          <Switch value={form.hasPets} onValueChange={(v) => set('hasPets', v)} trackColor={{ true: colors.forestSoft, false: colors.lineStrong }} thumbColor={form.hasPets ? colors.forest : colors.white} {...WEB_THUMB} accessibilityLabel="Pets at home" />
         </View>
 
         <Section title="Favourite colours" hint="Optional — boosts matching flowers.">
@@ -169,7 +179,12 @@ export default function GardenProfile() {
           </View>
         </Section>
 
-        <Button title={onboarding ? 'Save & see my picks' : 'Save garden'} onPress={save} loading={saving} style={{ marginTop: 32 }} />
+        <Button
+          title={onboarding ? 'Save & see my picks' : 'Save garden'}
+          onPress={save}
+          loading={saving}
+          style={[{ marginTop: 32 }, wide && { alignSelf: 'flex-end', minWidth: 220 }]}
+        />
       </Gutter>
     </Page>
   );

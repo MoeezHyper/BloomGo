@@ -14,6 +14,8 @@ const FRONTEND = path.join(ROOT, 'frontend');
 const API_PORT = Number(process.env.PORT) || 4000;
 const MONGO_PORT = 27017;
 const emulatorOnly = process.argv.includes('--emulator-only');
+// --web: no phone needed. Builds the web app and serves it with the API on one address.
+const webOnly = process.argv.includes('--web');
 const isWin = process.platform === 'win32';
 
 const c = (code) => (s) => (process.stdout.isTTY ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -262,8 +264,39 @@ async function startBackend() {
   };
 }
 
+// Web mode: MongoDB + API, then a fresh web build served by the API at http://localhost:4000.
+async function startWeb() {
+  if (!fs.existsSync(path.join(FRONTEND, 'node_modules'))) {
+    log('Installing app dependencies…');
+    spawnSync(isWin ? 'npm.cmd install' : 'npm install', { cwd: FRONTEND, stdio: 'inherit', shell: true, env });
+  }
+  log('Building the web app (about a minute)…');
+  const expoBin = path.join(FRONTEND, 'node_modules', '.bin', isWin ? 'expo.cmd' : 'expo');
+  const build = spawnSync(`"${expoBin}" export --platform web --output-dir dist`, { cwd: FRONTEND, stdio: 'inherit', shell: true, env });
+  if (build.status !== 0) {
+    console.log(red('Web build failed. See the errors above.'));
+    process.exit(1);
+  }
+  const mongo = await startLocalMongo();
+  const backend = await startBackend();
+  const url = `http://localhost:${API_PORT}`;
+  log(`Web app ready at ${bold(url)}  ${dim('(Ctrl+C to stop)')}`);
+  if (!process.argv.includes('--no-open')) spawn(isWin ? `start "" "${url}"` : process.platform === 'darwin' ? `open ${url}` : `xdg-open ${url}`, { shell: true, stdio: 'ignore', detached: true }).unref();
+  const shutdown = () => {
+    if (backend && !backend.killed) backend.kill();
+    killTree(mongo);
+  };
+  process.on('SIGINT', () => {
+    shutdown();
+    process.exit(0);
+  });
+  process.on('exit', shutdown);
+  await new Promise(() => {});
+}
+
 (async () => {
   console.log(`\n${bold('🌿 Smart Home Gardening and Decoration System')} ${dim('— dev')}\n`);
+  if (webOnly) return void (await startWeb());
   const devicePromise = ensureDevice();
   if (emulatorOnly) return void (await devicePromise);
 

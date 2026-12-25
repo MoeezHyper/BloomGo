@@ -1,19 +1,21 @@
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ReactNode, useCallback, useRef, useState } from 'react';
-import { Alert, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { Linking, Platform, StyleSheet, useWindowDimensions, View } from 'react-native';
 import { BouquetPreview } from '@/components/gifts/BouquetPreview';
 import { CardPreview, DateStrip, PriceBreakdown, StatusPill, StatusTimeline, WindowPicker } from '@/components/gifts/parts';
 import { Gutter, Page, Sheet, TopBar } from '@/components/layout';
 import { Rise } from '@/components/motion';
-import { Button, Card, ErrorState, FadeIn, Loading, T } from '@/components/ui';
+import { Button, Card, ErrorState, FadeIn, IconButton, Loading, NotFoundState, T } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { useFetch } from '@/hooks/useFetch';
+import { useWide } from '@/hooks/useWide';
 import { api } from '@/lib/api';
 import { COLOR_SWATCH } from '@/lib/constants';
 import { capitalise, formatDateTime, formatDay, GiftOrder, lineLabel, STATUS_META, useGiftCatalog, WindowKey } from '@/lib/gifts';
 import { colors, fonts, radius } from '@/theme';
+import { showAlert } from '@/lib/alert';
 
 export default function GiftOrderDetail() {
   const { id } = useLocalSearchParams<{ id: string }>();
@@ -21,11 +23,13 @@ export default function GiftOrderDetail() {
   const toast = useToast();
   const { user } = useAuth();
   const { width } = useWindowDimensions();
+  const wide = useWide();
   const { catalog } = useGiftCatalog();
-  const { data, loading, error, refreshing, refresh, reload, revalidate, setData } = useFetch<{ order: GiftOrder }>(`/gifts/orders/${id}`);
+  const { data, loading, error, errorStatus, refreshing, refresh, reload, revalidate, setData } = useFetch<{ order: GiftOrder }>(`/gifts/orders/${id}`);
   const [busy, setBusy] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
   const [slot, setSlot] = useState<{ date: string; window: WindowKey | null }>({ date: '', window: null });
+  const [designSaved, setDesignSaved] = useState(false);
   const [slotError, setSlotError] = useState<string | null>(null);
 
   const first = useRef(true);
@@ -45,7 +49,16 @@ export default function GiftOrderDetail() {
       <Page>
         <TopBar title="Order" />
         {error && !loading ? (
-          <ErrorState message={error} onRetry={refresh} />
+          errorStatus === 404 ? (
+            <NotFoundState
+              title="We couldn’t find this order"
+              text="It may belong to another account, or the link is out of date."
+              action={user?.role === 'customer' ? 'See my orders' : 'Back to orders'}
+              onAction={() => router.replace(user?.role === 'customer' ? '/gifts/orders' : '/gifts')}
+            />
+          ) : (
+            <ErrorState message={error} status={errorStatus} onRetry={refresh} />
+          )
         ) : (
           <Gutter>
             <Loading variant="detail" />
@@ -73,7 +86,7 @@ export default function GiftOrderDetail() {
   }
 
   function cancel() {
-    Alert.alert('Cancel this order?', isCustomer ? 'The florist will be told straight away. This can’t be undone.' : `Cancel ${o!.code} for ${o!.customer?.name}? The customer will see it as cancelled.`, [
+    showAlert('Cancel this order?', isCustomer ? 'The florist will be told straight away. This can’t be undone.' : `Cancel ${o!.code} for ${o!.customer?.name}? The customer will see it as cancelled.`, [
       { text: 'Keep order', style: 'cancel' },
       {
         text: 'Cancel order',
@@ -87,7 +100,7 @@ export default function GiftOrderDetail() {
     const next = o!.can.advance!;
     const go = () => run('advance', () => api(`/gifts/orders/${o!.id}/status`, { method: 'POST', body: { status: next } }), `Marked as ${STATUS_META[next].label.toLowerCase()}`);
     if (next === 'delivered') {
-      Alert.alert('Mark as delivered?', `Confirm that ${o!.recipient.name} has received the bouquet.`, [
+      showAlert('Mark as delivered?', `Confirm that ${o!.recipient.name} has received the bouquet.`, [
         { text: 'Not yet', style: 'cancel' },
         { text: 'Delivered', onPress: go },
       ]);
@@ -118,58 +131,60 @@ export default function GiftOrderDetail() {
     }
   }
 
-  function saveDesign() {
-    run(
-      'save',
-      async () => {
-        await api('/gifts/designs', { method: 'POST', body: { name: o!.title.slice(0, 40), design: o!.design } });
-        return { order: o! };
-      },
-      `Saved “${o!.title}” to your designs`
-    );
+  async function saveDesign() {
+    setBusy('save');
+    try {
+      const r = await api<{ existing?: boolean }>('/gifts/designs', { method: 'POST', body: { name: o!.title.slice(0, 40), design: o!.design } });
+      setDesignSaved(true);
+      toast(r.existing ? 'This bouquet is already in your designs' : `Saved “${o!.title}” to your designs`);
+    } catch (e: any) {
+      toast(e.message, 'error');
+    } finally {
+      setBusy(null);
+    }
   }
 
+  const call = (phone: string) => Linking.openURL(`tel:${phone.replace(/\s/g, '')}`).catch(() => toast('Calling isn’t available on this device.', 'error'));
+
   const schedule = catalog?.schedule;
+  const sameSlot = slot.date === o.delivery.date && slot.window === o.delivery.window;
   const final = o.status === 'delivered' || o.status === 'cancelled';
 
-  return (
-    <Page refreshing={refreshing} onRefresh={refresh}>
-      <TopBar title={o.code} />
-      <Gutter style={{ gap: 16 }}>
-        <View>
-          <StatusPill status={o.status} />
-          <T variant="title" style={{ marginTop: 10 }}>{o.title}</T>
-          <T variant="body" color={colors.muted}>
-            For {o.recipient.name} · {o.delivery.label}, {o.delivery.windowLabel.split(',')[0].toLowerCase()}
-          </T>
-        </View>
+  const art = (
+    <FadeIn>
+      <View style={styles.art}>
+        <BouquetPreview design={o.design} width={wide ? 260 : Math.min(width - 100, 300)} card={o.card?.style ?? null} />
+      </View>
+    </FadeIn>
+  );
 
-        <FadeIn>
-          <View style={styles.art}>
-            <BouquetPreview design={o.design} width={Math.min(width - 100, 300)} card={o.card?.style ?? null} />
-          </View>
-        </FadeIn>
-
-        <Rise delay={60} style={{ gap: 16 }}>
+  const notes = (
+    <>
         {o.status === 'cancelled' && !!o.cancelReason && (
-          <Note icon="close-circle-outline" tone={colors.danger} bg={colors.dangerSoft} text={o.cancelReason} />
+          <Note icon="close-circle-outline" tone={colors.danger} bg={colors.dangerSoft} text={isCustomer && o.cancelReason === 'Cancelled by the customer' ? 'You cancelled this order.' : o.cancelReason} />
         )}
         {o.overdue && !isCustomer && <Note icon="alert-circle-outline" tone={colors.danger} bg={colors.dangerSoft} text={`Overdue: this was due on ${o.delivery.label}. Agree a new time with the customer.`} />}
         {o.surprise && !final && <Note icon="sparkles-outline" tone={colors.terracotta} bg={colors.blush} textColor={colors.text} text="Surprise delivery: the florist won’t call the recipient." />}
 
+    </>
+  );
+
+  const actions = (
+    <>
         {/* Actions */}
         {isCustomer ? (
           <View style={{ gap: 10 }}>
             {(o.can.reschedule || o.can.editCard) && (
-              <View style={{ flexDirection: 'row', gap: 10 }}>
-                {o.can.reschedule && <Button title="Change delivery" icon="calendar-outline" kind="secondary" small onPress={openReschedule} style={{ flex: 1 }} />}
-                {o.can.editCard && <Button title={o.card ? 'Edit card' : 'Add a card'} icon="mail-outline" kind="secondary" small onPress={() => router.push({ pathname: '/gifts/edit-card', params: { id: o.id } })} style={{ flex: 1 }} />}
+              // The desktop side column is narrow, so its buttons stack.
+              <View style={[{ flexDirection: wide ? 'column' : 'row', gap: 10 }, !wide && WEB_WRAP]}>
+                {o.can.reschedule && <Button title="Change delivery" icon="calendar-outline" kind="secondary" small onPress={openReschedule} style={wide ? null : [{ flex: 1 }, WEB_MIN]} />}
+                {o.can.editCard && <Button title={o.card ? 'Edit card' : 'Add a card'} icon="mail-outline" kind="secondary" small onPress={() => router.push({ pathname: '/gifts/edit-card', params: { id: o.id } })} style={wide ? null : [{ flex: 1 }, WEB_MIN]} />}
               </View>
             )}
             {o.can.lockNote && <T variant="caption" color={colors.text}>{o.can.lockNote}</T>}
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <Button title="Order again" icon="refresh" kind="outline" small onPress={() => router.push({ pathname: '/gifts/builder', params: { order: o.id } })} style={{ flex: 1 }} />
-              <Button title="Save design" icon="bookmark-outline" kind="outline" small loading={busy === 'save'} onPress={saveDesign} style={{ flex: 1 }} />
+              <Button title={designSaved ? 'Saved' : 'Save design'} icon={designSaved ? 'bookmark' : 'bookmark-outline'} kind="outline" small disabled={designSaved} loading={busy === 'save'} onPress={saveDesign} style={{ flex: 1 }} />
             </View>
             {o.can.cancel && <Button title="Cancel order" icon="close-circle-outline" kind="danger" small loading={busy === 'cancel'} onPress={cancel} />}
           </View>
@@ -191,61 +206,113 @@ export default function GiftOrderDetail() {
           )
         )}
 
-        <Block title="Status">
-          <StatusTimeline order={o} />
-        </Block>
+    </>
+  );
 
-        <Block title="Delivery">
-          <Row icon="calendar-outline" label={formatDay(o.delivery.date)} text={o.delivery.windowLabel} />
-          <Row icon="person-outline" label={o.recipient.name} text={o.recipient.phone} />
-          <Row icon="location-outline" label={`${o.address.line1}, ${o.address.area}`} text={o.address.cityName + (o.address.notes ? ` · ${o.address.notes}` : '')} last />
-        </Block>
+  const details = (
+    <>
+      <Block title="Status">
+        <StatusTimeline order={o} />
+      </Block>
 
-        <Block title="Greeting card">
-          {o.card ? <CardPreview card={o.card} /> : <T variant="caption">No card with this bouquet.</T>}
-        </Block>
+      <Block title="Delivery">
+        <Row icon="calendar-outline" label={formatDay(o.delivery.date)} text={o.delivery.windowLabel} />
+        <Row icon="person-outline" label={o.recipient.name} text={o.recipient.phone} onCall={isCustomer || !o.surprise ? () => call(o.recipient.phone) : undefined} />
+        <Row icon="location-outline" label={`${o.address.line1}, ${o.address.area}`} text={o.address.cityName + (o.address.notes ? ` · ${o.address.notes}` : '')} last />
+      </Block>
 
-        <Block title="What’s inside">
-          {o.design.lines.map((l) => (
-            <View key={`${l.flower}${l.color}`} style={styles.inside}>
-              <View style={[styles.swatch, { backgroundColor: COLOR_SWATCH[l.color] ?? colors.blush }]} />
-              <T variant="body" style={{ flex: 1 }}>{capitalise(lineLabel(l, catalog))}</T>
-            </View>
-          ))}
-          {o.design.greenery.map((g) => (
-            <View key={g} style={styles.inside}>
-              <Ionicons name="leaf-outline" size={15} color={colors.forestSoft} style={{ width: 16 }} />
-              <T variant="body" style={{ flex: 1 }}>{opt(catalog?.greenery, g)}</T>
-            </View>
-          ))}
-          <T variant="caption" style={{ marginTop: 8 }}>
-            {opt(catalog?.sizes, o.design.size)} size · {opt(catalog?.wrappings, o.design.wrapping)} · {opt(catalog?.ribbons, o.design.ribbon)} ribbon
+      <Block title="Greeting card">
+        {o.card ? <CardPreview card={o.card} /> : <T variant="caption">No card with this bouquet.</T>}
+      </Block>
+
+      <Block title="What’s inside">
+        {o.design.lines.map((l) => (
+          <View key={`${l.flower}${l.color}`} style={styles.inside}>
+            <View style={[styles.swatch, { backgroundColor: COLOR_SWATCH[l.color] ?? colors.blush }]} />
+            <T variant="body" style={{ flex: 1 }}>{capitalise(lineLabel(l, catalog))}</T>
+          </View>
+        ))}
+        {o.design.greenery.map((g) => (
+          <View key={g} style={styles.inside}>
+            <Ionicons name="leaf-outline" size={15} color={colors.forestSoft} style={{ width: 16 }} />
+            <T variant="body" style={{ flex: 1 }}>{opt(catalog?.greenery, g)}</T>
+          </View>
+        ))}
+        {o.addOns.map((k) => (
+          <View key={k} style={styles.inside}>
+            <Ionicons name="gift-outline" size={15} color={colors.terracotta} style={{ width: 16 }} />
+            <T variant="body" style={{ flex: 1 }}>{opt(catalog?.addOns, k)}</T>
+          </View>
+        ))}
+        <T variant="caption" style={{ marginTop: 8 }}>
+          {opt(catalog?.sizes, o.design.size)} size · {opt(catalog?.wrappings, o.design.wrapping)} · {opt(catalog?.ribbons, o.design.ribbon)} ribbon
+        </T>
+      </Block>
+
+      <Block title="Payment">
+        <PriceBreakdown quote={o.price} />
+        {(o.status === 'placed' || o.status === 'preparing') && (
+          <T variant="caption" style={{ marginTop: 10 }}>
+            {isCustomer ? 'Pay the florist when they confirm your order by phone.' : user?.role === 'admin' ? 'The florist collects payment when they confirm by phone.' : 'Collect payment from the customer when you confirm by phone.'}
           </T>
-        </Block>
+        )}
+      </Block>
 
-        <Block title="Payment">
-          <PriceBreakdown quote={o.price} />
-        </Block>
+      <Block title={isCustomer ? 'Your florist' : 'People'}>
+        {!isCustomer && o.customer && <Row icon="home-outline" label={`${o.customer.name} (home owner)`} text={o.customer.phone || 'No phone on file'} onCall={o.customer.phone ? () => call(o.customer!.phone) : undefined} />}
+        {(isCustomer || user?.role === 'admin') &&
+          (o.florist ? (
+            <Row icon="sparkles-outline" label={isCustomer ? o.florist.name : `${o.florist.name} (florist)`} text={o.florist.phone || 'Phone shared on confirmation'} onCall={o.florist.phone ? () => call(o.florist!.phone) : undefined} last />
+          ) : (
+            <Row icon="sparkles-outline" label={final ? 'No florist was assigned' : 'Florist not assigned yet'} text={final ? undefined : isCustomer ? 'We’ll call you once a florist can take it.' : `No florist has picked this up in ${o.address.cityName}.`} last />
+          ))}
+        {user?.role === 'decorator' && <Row icon="sparkles-outline" label={FLORIST_LABEL[o.status]} text={o.florist ? 'Assigned to you' : o.status === 'placed' ? 'Starting it assigns it to you' : 'Not assigned'} last />}
+      </Block>
+      <T variant="caption" center>Placed {formatDateTime(o.createdAt)}</T>
+    </>
+  );
 
-        <Block title={isCustomer ? 'Your florist' : 'People'}>
-          {!isCustomer && o.customer && <Row icon="home-outline" label={`${o.customer.name} (home owner)`} text={o.customer.phone || 'No phone on file'} />}
-          {(isCustomer || user?.role === 'admin') &&
-            (o.florist ? (
-              <Row icon="sparkles-outline" label={isCustomer ? o.florist.name : `${o.florist.name} (florist)`} text={o.florist.phone || 'Phone shared on confirmation'} last />
-            ) : (
-              <Row icon="sparkles-outline" label="Florist not assigned yet" text="A florist in this city will pick it up soon." last />
-            ))}
-          {user?.role === 'decorator' && <Row icon="sparkles-outline" label={FLORIST_LABEL[o.status]} text={o.florist ? 'Assigned to you' : o.status === 'placed' ? 'Starting it assigns it to you' : 'Not assigned'} last />}
-        </Block>
-        <T variant="caption" center>Placed {formatDateTime(o.createdAt)}</T>
-        </Rise>
+  return (
+    <Page refreshing={refreshing} onRefresh={refresh}>
+      <TopBar title={o.code} />
+      <Gutter style={{ gap: 16 }}>
+        <View>
+          <StatusPill status={o.status} />
+          <T variant="title" style={{ marginTop: 10 }}>{o.title}</T>
+          <T variant="body" color={colors.muted}>
+            For {o.recipient.name} · {o.delivery.label}, {o.delivery.windowLabel.split(',')[0].toLowerCase()}
+          </T>
+        </View>
+
+        {wide ? (
+          // Desktop: the bouquet and what can be done with the order beside the details.
+          <View style={{ flexDirection: 'row', gap: 24, alignItems: 'flex-start' }}>
+            <View style={[{ width: 320, gap: 14 }, STICKY]}>
+              {art}
+              {notes}
+              {actions}
+            </View>
+            <Rise delay={60} style={{ flex: 1, gap: 16, minWidth: 0 }}>
+              {details}
+            </Rise>
+          </View>
+        ) : (
+          <>
+            {art}
+            <Rise delay={60} style={{ gap: 16 }}>
+              {notes}
+              {actions}
+              {details}
+            </Rise>
+          </>
+        )}
       </Gutter>
 
       <Sheet
         visible={moving}
         onClose={() => setMoving(false)}
         title="Change delivery"
-        footer={<Button title="Save new time" loading={busy === 'slot'} disabled={!slot.window} onPress={saveSlot} />}
+        footer={<Button title={sameSlot ? 'Choose a new day or time' : 'Save new time'} loading={busy === 'slot'} disabled={!slot.window || sameSlot} onPress={saveSlot} />}
       >
         {schedule && catalog && slot.date ? (
           <View style={{ gap: 12 }}>
@@ -261,6 +328,12 @@ export default function GiftOrderDetail() {
     </Page>
   );
 }
+
+// Phone-width browsers clip “Change delivery” when it shares a row; there the two buttons stack.
+const WEB_WRAP = Platform.OS === 'web' ? ({ flexWrap: 'wrap' } as const) : null;
+const WEB_MIN = Platform.OS === 'web' ? { minWidth: 180 } : null;
+// The desktop side column stays in view while the details scroll (web only).
+const STICKY = Platform.OS === 'web' ? ({ position: 'sticky', top: 24 } as object) : null;
 
 const FLORIST_LABEL: Record<GiftOrder['status'], string> = {
   placed: 'Ready for you to start',
@@ -279,7 +352,7 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
-function Row({ icon, label, text, last }: { icon: keyof typeof Ionicons.glyphMap; label: string; text?: string; last?: boolean }) {
+function Row({ icon, label, text, last, onCall }: { icon: keyof typeof Ionicons.glyphMap; label: string; text?: string; last?: boolean; onCall?: () => void }) {
   return (
     <View style={[styles.row, !last && styles.rowBorder]}>
       <View style={styles.rowIcon}>
@@ -289,6 +362,7 @@ function Row({ icon, label, text, last }: { icon: keyof typeof Ionicons.glyphMap
         <T variant="bodyStrong">{label}</T>
         {!!text && <T variant="caption">{text}</T>}
       </View>
+      {onCall && <IconButton icon="call-outline" size={40} onPress={onCall} accessibilityLabel={`Call ${label}`} />}
     </View>
   );
 }

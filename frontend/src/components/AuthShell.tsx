@@ -3,6 +3,7 @@ import { StatusBar } from 'expo-status-bar';
 import { ComponentRef, ReactNode, useCallback, useRef } from 'react';
 import { Keyboard, KeyboardAvoidingView, ScrollView, StyleSheet, TextInput, useWindowDimensions, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useWide } from '@/hooks/useWide';
 import { colors, fonts, space } from '@/theme';
 import { Fade, Rise } from './motion';
 import { IconButton, T } from './ui';
@@ -30,6 +31,9 @@ export function AuthShell({
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const compact = useWindowDimensions().width < 380;
+  // Desktop browsers (beside the garden picture, see WebShell): a narrower column with the
+  // form centred vertically instead of hugging the top of a tall, mostly empty panel.
+  const wide = useWide();
   const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
   const back = onBack ?? (() => (router.canGoBack() ? router.back() : router.replace('/welcome')));
 
@@ -68,27 +72,33 @@ export function AuthShell({
           ref={scrollRef}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
-          contentContainerStyle={[styles.content, { paddingTop: insets.top + space.sm, paddingBottom: insets.bottom + space.xl }]}
+          contentContainerStyle={[
+            styles.content,
+            wide && styles.contentWide,
+            { paddingTop: insets.top + (wide ? space.xxxl : space.sm), paddingBottom: insets.bottom + (wide ? space.xxxl : space.xl) },
+          ]}
         >
-          <View style={[styles.topBar, compact && { marginBottom: space.xxl }]}>
+          <View style={[styles.topBar, compact && { marginBottom: space.xxl }, wide && styles.topBarWide]}>
             <IconButton icon="chevron-back" size={44} bg={colors.surface} onPress={back} accessibilityLabel="Go back" />
             {aside && <Fade delay={120}>{aside}</Fade>}
           </View>
-          {/* Entrance: headline, then subtitle, then the form, each a short rise. Runs once per mount
-              (Register remounts the shell per step, which doubles as its step transition). */}
-          <Rise distance={10}>
-            <T style={[styles.title, compact && styles.titleCompact]} accessibilityRole="header">{title}</T>
-          </Rise>
-          {!!subtitle && (
-            <Rise delay={60} distance={8}>
-              <T variant="body" color={colors.muted} style={styles.subtitle}>{subtitle}</T>
+          <View style={wide && styles.bodyWide}>
+            {/* Entrance: headline, then subtitle, then the form, each a short rise. Runs once per mount
+                (each sign-up step is its own screen, so this doubles as the step transition). */}
+            <Rise distance={10}>
+              <T style={[styles.title, compact && styles.titleCompact, wide && styles.titleWide]} accessibilityRole="header">{title}</T>
             </Rise>
-          )}
-          <Rise delay={130} distance={12} style={{ marginTop: space.xxxl }}>
-            {children}
-          </Rise>
+            {!!subtitle && (
+              <Rise delay={60} distance={8}>
+                <T variant="body" color={colors.muted} style={styles.subtitle}>{subtitle}</T>
+              </Rise>
+            )}
+            <Rise delay={130} distance={12} style={{ marginTop: space.xxxl }}>
+              {children}
+            </Rise>
+          </View>
           {footer && (
-            <Fade delay={260} style={styles.footer}>
+            <Fade delay={260} style={wide ? styles.footerWide : styles.footer}>
               {footer}
             </Fade>
           )}
@@ -108,4 +118,9 @@ const styles = StyleSheet.create({
   titleCompact: { fontSize: 30, lineHeight: 36 },
   subtitle: { marginTop: space.sm },
   footer: { flexGrow: 1, justifyContent: 'flex-end', paddingTop: space.xxxl },
+  contentWide: { paddingHorizontal: 0, width: '100%', maxWidth: 440, alignSelf: 'center' },
+  topBarWide: { marginBottom: 0 },
+  bodyWide: { flexGrow: 1, justifyContent: 'center', paddingVertical: space.xxxl },
+  titleWide: { fontSize: 40, lineHeight: 46 },
+  footerWide: { paddingTop: space.xl },
 });

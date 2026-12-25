@@ -1,13 +1,28 @@
 import * as SecureStore from 'expo-secure-store';
 import { createContext, ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { AppState, Platform } from 'react-native';
+import { showAlert } from '@/lib/alert';
 import { api, ApiError } from '@/lib/api';
 import { clearCache, fetchCached, getCacheScope, prefetch, prefetchImages, setCacheScope } from '@/lib/cache';
 import { googleSignIn } from '@/lib/googleSignIn';
-import { loadToken, setSessionExpiredHandler, setToken } from '@/lib/session';
+import { clearEntryPage, rememberCurrentPage, rememberEntryPage } from '@/lib/navigation';
+import { getToken, loadToken, type SessionEndReason, setAccessDeniedHandler, setSessionExpiredHandler, setToken } from '@/lib/session';
 import type { Role, User } from '@/lib/types';
+
+// Web: note the page the app was opened at before the router redirects a signed-out visitor,
+// so signing in can continue there (lib/navigation.ts).
+rememberEntryPage();
 
 // Last known profile, so a signed-in user stays signed in when the API is unreachable.
 const USER_KEY = 'shgds.user';
+// SecureStore has no web implementation; the browser keeps it beside the token in localStorage.
+const profileStore = Platform.OS === 'web'
+  ? {
+      getItemAsync: async (k: string) => globalThis.localStorage?.getItem(k) ?? null,
+      setItemAsync: async (k: string, v: string) => globalThis.localStorage?.setItem(k, v),
+      deleteItemAsync: async (k: string) => globalThis.localStorage?.removeItem(k),
+    }
+  : SecureStore;
 
 type RegisterInput = { name: string; email: string; phone: string; password: string; role: Role; city: string };
 type GoogleResult = { user: User } | { needsProfile: true; email: string; name: string };
@@ -32,6 +47,11 @@ interface AuthValue {
 
 const AuthContext = createContext<AuthValue | null>(null);
 
+// The API answers by role, so cached data belongs to one user in one role.
+const scopeOf = (u: User | null) => (u ? `${u.id}:${u.role}` : null);
+// Coming back to the app checks for a changed role at most this often.
+const ROLE_CHECK_MS = 60_000;
+
 // Warms the cache with the screens a role opens first, so tabs open instantly.
 // Runs after a short delay so the first screen's own requests go first. Cancelled when the
 // session ends or another one starts, and skipped if the cache now belongs to someone else.
@@ -44,7 +64,7 @@ function warmUp(u: User) {
   cancelWarmUp();
   warmTimer = setTimeout(() => {
     warmTimer = null;
-    if (getCacheScope() !== u.id) return;
+    if (getCacheScope() !== scopeOf(u)) return;
     fetchCached<{ flowers: { image?: string }[] }>('/flowers')
       .then((r) => prefetchImages(r.flowers.slice(0, 12).map((f) => f.image)))
       .catch(() => {});
@@ -62,6 +82,7 @@ function warmUp(u: User) {
       prefetch('/decor/requests');
       prefetch('/gifts/orders');
     } else if (u.role === 'admin') {
+      prefetch('/admin/stats');
       prefetch('/admin/users');
     }
   }, 700);
@@ -69,10 +90,10 @@ function warmUp(u: User) {
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUserState] = useState<User | null>(null);
-  // Cached API data is scoped to the signed-in user: switching user empties the cache
-  // before any screen of the new user renders.
+  // Cached API data is scoped to the signed-in user and role: switching either empties the
+  // cache before any screen of the new user or role renders.
   const setUser = useCallback((next: User | null | ((u: User | null) => User | null)) => {
-    if (typeof next !== 'function') setCacheScope(next?.id ?? null);
+    if (typeof next !== 'function') setCacheScope(scopeOf(next));
     setUserState(next);
   }, []);
   const [ready, setReady] = useState(false);
@@ -88,9 +109,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     clearCache();
   }, [setUser]);
 
+  // Why the server ended the session, told to the person once the app is ready to show it.
+  const [ended, setEnded] = useState<SessionEndReason | null>(null);
+
   useEffect(() => {
-    setSessionExpiredHandler(() => {
+    setSessionExpiredHandler((reason) => {
+      // Signing in again continues on the page they were using (web), unless suspended.
+      if (reason === 'ended') rememberCurrentPage();
       endSession();
+      setEnded(reason);
     });
     (async () => {
       try {
@@ -104,7 +131,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           await endSession();
         } else {
           // Offline or the API is down: keep the last known profile.
-          const cached = await SecureStore.getItemAsync(USER_KEY).catch(() => null);
+          const cached = await profileStore.getItemAsync(USER_KEY).catch(() => null);
           if (cached) setUser(JSON.parse(cached));
         }
       } finally {
@@ -114,13 +141,62 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => setSessionExpiredHandler(null);
   }, [endSession, setUser]);
 
+  // An admin can change the role while the app is open. Checked when the server refuses something
+  // and when the person comes back to the app; the root layout then opens the new role's home.
+  const current = useRef(user);
+  current.current = user;
+  useEffect(() => {
+    let checking = false;
+    let checkedAt = Date.now();
+    const check = async () => {
+      if (checking || !current.current || !getToken()) return;
+      checking = true;
+      checkedAt = Date.now();
+      try {
+        const { user: fresh } = await api<{ user: User }>('/auth/me');
+        const now = current.current;
+        if (!now || now.id !== fresh.id || now.role === fresh.role) return;
+        setUser(fresh);
+        warmUp(fresh);
+      } catch {
+        // Offline, or the session ended (handled by the session handler).
+      } finally {
+        checking = false;
+      }
+    };
+    setAccessDeniedHandler(check);
+    const sub = AppState.addEventListener('change', (s) => {
+      if (s === 'active' && Date.now() - checkedAt > ROLE_CHECK_MS) check();
+    });
+    return () => {
+      setAccessDeniedHandler(null);
+      sub.remove();
+    };
+  }, [setUser]);
+
+  // A dialog rather than a toast: it explains why they're suddenly on the sign-in screen
+  // and stays until read. Shown after a short pause so the signed-out screen is in place.
+  useEffect(() => {
+    if (!ready || !ended) return;
+    const t = setTimeout(() => {
+      setEnded(null);
+      if (ended === 'suspended') {
+        showAlert('Your account has been suspended', 'You’ve been signed out. If you think this is a mistake, please contact support.');
+      } else {
+        showAlert('Your session has ended', 'For your security you’ve been signed out. Please sign in again.');
+      }
+    }, 450);
+    return () => clearTimeout(t);
+  }, [ready, ended]);
+
   useEffect(() => {
     if (!ready) return;
-    (user ? SecureStore.setItemAsync(USER_KEY, JSON.stringify(user)) : SecureStore.deleteItemAsync(USER_KEY)).catch(() => {});
+    (user ? profileStore.setItemAsync(USER_KEY, JSON.stringify(user)) : profileStore.deleteItemAsync(USER_KEY)).catch(() => {});
   }, [user, ready]);
 
   const startSession = useCallback(async ({ token, user }: Session) => {
     googleTicket.current = null;
+    setEnded(null);
     cancelWarmUp();
     clearCache();
     await setToken(token);
@@ -160,7 +236,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [startSession]
   );
 
-  const signOut = useCallback(() => endSession(), [endSession]);
+  // Signing out on purpose also forgets a page remembered from an earlier deep link.
+  const signOut = useCallback(() => {
+    clearEntryPage();
+    return endSession();
+  }, [endSession]);
 
   // Emails a 6-digit code. In development (no email server) the API returns it as devCode.
   const requestPasswordReset = useCallback(async (email: string) => {

@@ -28,7 +28,7 @@ export function BrandMark({ size, scale = 1, color = colors.bg, bloom = colors.b
         <Path d="M512 690 C462 694 418 664 404 612 C458 606 502 636 512 690 Z" fill={color} />
         <Path d="M512 636 C562 640 606 610 620 558 C566 552 522 582 512 636 Z" fill={color} />
         {PETALS.map((p, i) => (
-          <Ellipse key={i} cx={p.x} cy={p.y} rx={31.2} ry={40} rotation={p.rot} origin={`${p.x}, ${p.y}`} fill={bloom} />
+          <Ellipse key={i} cx={p.x} cy={p.y} rx={31.2} ry={40} transform={`rotate(${p.rot} ${p.x} ${p.y})`} fill={bloom} />
         ))}
         <Circle cx={512} cy={476} r={24} fill={center} />
       </G>

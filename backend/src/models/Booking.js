@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const B = require('../services/bookings');
 
 const { Schema } = mongoose;
 const plain = { _id: false, id: false };
@@ -62,10 +63,13 @@ const bookingSchema = new Schema(
     wasOpen: { type: Boolean, default: false },
     // Gardeners who passed on an open request; it stays open for everyone else.
     passedBy: { type: [Schema.Types.ObjectId], default: [] },
+    // Every gardener who could take an open request has passed on it.
+    allPassed: { type: Boolean, default: false },
     history: { type: [eventSchema], default: [] },
-    // `${gardener}|${date}|${slot}` while the booking is active and assigned; the unique
-    // sparse index stops two active bookings taking the same gardener's slot.
-    slotKey: { type: String },
+    // While the booking is active: one `c:${customer}|${date}|${slot}` and (once assigned) one
+    // `g:${gardener}|${date}|${slot}` for every slot the visit runs into. The unique index stops
+    // overlapping visits for the same person, even when two requests arrive together.
+    claims: { type: [String], default: undefined },
     createdAt: { type: Date, default: Date.now },
     updatedAt: { type: Date, default: Date.now },
   },
@@ -73,20 +77,34 @@ const bookingSchema = new Schema(
   { id: false, optimisticConcurrency: true }
 );
 
-bookingSchema.index({ slotKey: 1 }, { unique: true, sparse: true });
+bookingSchema.index({ claims: 1 }, { unique: true, sparse: true });
 
-bookingSchema.methods.syncSlotKey = function syncSlotKey() {
-  const gardenerId = this.gardener?._id ?? this.gardener; // may be populated
-  this.slotKey = gardenerId && ACTIVE.includes(this.status) ? `${gardenerId}|${this.date}|${this.slot}` : undefined;
-};
+const claimsFor = (who, id, b) => B.slotsCovered(b.slot, B.visitHours(b.serviceId, b.addOns)).map((s) => `${who}:${id}|${b.date}|${s}`);
+const customerClaims = (b) => claimsFor('c', b.customer?._id ?? b.customer, b); // may be populated
+const gardenerClaims = (b, gardener = b.gardener) => (gardener ? claimsFor('g', gardener._id ?? gardener, b) : []);
 
 bookingSchema.pre('save', function () {
-  this.syncSlotKey();
+  if (!ACTIVE.includes(this.status)) this.claims = undefined;
+  else if (this.isNew || ['date', 'slot', 'gardener'].some((p) => this.isModified(p))) this.claims = [...customerClaims(this), ...gardenerClaims(this)];
   this.updatedAt = new Date();
 });
 
 const Booking = mongoose.models.Booking || mongoose.model('Booking', bookingSchema);
 Booking.STATUSES = STATUSES;
 Booking.ACTIVE = ACTIVE;
+Booking.gardenerClaims = gardenerClaims;
+
+// Adds claims to active bookings saved before they existed. Bookings that already overlap keep
+// none; the availability checks read the bookings themselves, so those still count.
+Booking.addMissingClaims = async () => {
+  await Booking.init(); // the unique index must be ready first
+  for (const b of await Booking.find({ status: { $in: ACTIVE }, claims: { $exists: false } }).lean()) {
+    try {
+      await Booking.updateOne({ _id: b._id }, { $set: { claims: [...customerClaims(b), ...gardenerClaims(b)] } });
+    } catch (e) {
+      if (e.code !== 11000) throw e;
+    }
+  }
+};
 
 module.exports = Booking;

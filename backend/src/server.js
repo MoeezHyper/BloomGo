@@ -1,7 +1,9 @@
 const express = require('express');
 const compression = require('compression');
 const cors = require('cors');
+const fs = require('fs');
 const os = require('os');
+const path = require('path');
 const { APP_NAME, PORT, PUBLIC_DIR, UPLOAD_DIR } = require('./config');
 const db = require('./db');
 const { seedAll } = require('./data/seed');
@@ -12,6 +14,11 @@ app.use(cors());
 // gzip JSON and text responses (images are already compressed and are skipped by default).
 app.use(compression({ threshold: 1024 }));
 app.use(express.json({ limit: '1mb' }));
+// Express leaves req.body undefined when nothing is sent; the routes expect an object.
+app.use((req, _res, next) => {
+  req.body ??= {};
+  next();
+});
 app.use(express.static(PUBLIC_DIR, { maxAge: '7d' }));
 app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '30d', fallthrough: false }));
 
@@ -66,9 +73,25 @@ app.use('/api/decor', require('./routes/decor'));
 app.use('/api/gifts', require('./routes/gifts'));
 
 app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found.' }));
+
+// The web app (built with `npm run build:web`) is served from the same address as the API,
+// so the browser needs no extra server. Any non-API page falls back to index.html and
+// the app's router takes over.
+const WEB_DIR = path.resolve(__dirname, '../../frontend/dist');
+const webBuilt = () => fs.existsSync(path.join(WEB_DIR, 'index.html'));
+app.use(express.static(WEB_DIR, { index: false, maxAge: '1h' }));
+app.get(/^\/(?!api\/|uploads\/|images\/).*/, (req, res, next) => {
+  // Pages have no file extension. A missing file (say an old script after a rebuild) gets a
+  // 404 rather than the page, which the browser would otherwise try to run as a script.
+  if (!webBuilt() || !req.accepts('html') || path.extname(req.path)) return next();
+  res.set('Cache-Control', 'no-cache');
+  res.sendFile(path.join(WEB_DIR, 'index.html'));
+});
 app.use((err, _req, res, _next) => {
   if (err.status === 404 || err.statusCode === 404) return res.status(404).json({ error: 'Not found.' });
-  if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'The request could not be read.' });
+  const status = err.status || err.statusCode;
+  if (status === 413) return res.status(413).json({ error: 'That is too large to send.' });
+  if (status >= 400 && status < 500) return res.status(status).json({ error: 'The request could not be read.' });
   console.error(err);
   res.status(500).json({ error: 'Something went wrong on our side. Please try again.' });
 });
@@ -84,6 +107,7 @@ async function start() {
     console.log(`\n🌿 ${APP_NAME} API`);
     console.log(`   Local:    http://localhost:${PORT}`);
     if (lan) console.log(`   Network:  http://${lan}:${PORT}`);
+    console.log(`   Web app:  ${webBuilt() ? `http://localhost:${PORT}` : 'not built yet (npm run build:web)'}`);
     console.log(`   Reset codes: ${mailConfigured ? 'sent by email (SMTP)' : 'shown in this console and in the app (no SMTP set)'}`);
     console.log('   Demo logins: sara@demo.com / ali@demo.com / hina@demo.com (Demo12), admin@shgds.app (Admin1)\n');
   });

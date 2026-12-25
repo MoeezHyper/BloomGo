@@ -3,6 +3,7 @@
 // The app link only carries that state back; the outcome is collected from the API.
 import * as Linking from 'expo-linking';
 import * as WebBrowser from 'expo-web-browser';
+import { Platform } from 'react-native';
 import { API_URL } from './api';
 import type { User } from './types';
 
@@ -26,14 +27,33 @@ async function collectResult(state: string): Promise<Result | null> {
   }
 }
 
-export async function googleSignIn(): Promise<GoogleOutcome> {
-  const returnUrl = Linking.createURL('google-auth');
+// Browsers have crypto built in, so the web app makes its own random state. Asking the API
+// first would delay opening Google's window past the click, and browsers block pop-ups
+// that aren't opened straight from a click.
+function webState() {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(24));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function newState() {
+  if (Platform.OS === 'web' && typeof globalThis.crypto?.getRandomValues === 'function') return webState();
   const begin = await fetch(`${API_URL}/api/auth/google/begin`, { method: 'POST' }).catch(() => null);
   if (!begin?.ok) throw new Error(`Can't reach the server at ${API_URL}. Make sure the backend is running.`);
-  const { state } = (await begin.json()) as { state: string };
+  return ((await begin.json()) as { state: string }).state;
+}
+
+export async function googleSignIn(): Promise<GoogleOutcome> {
+  // On the web this is the app's own /google-auth page, which hands the result to this window.
+  const returnUrl = Linking.createURL('google-auth');
+  const state = await newState();
   const start = `${API_URL}/api/auth/google/start?redirect=${encodeURIComponent(returnUrl)}&state=${state}`;
-  // Without the proxy activity, closing the tab returns to this app rather than Expo Go's home.
-  await WebBrowser.openAuthSessionAsync(start, returnUrl, { useProxyActivity: false });
+  try {
+    // Without the proxy activity, closing the tab returns to this app rather than Expo Go's home.
+    await WebBrowser.openAuthSessionAsync(start, returnUrl, { useProxyActivity: false });
+  } catch (e: any) {
+    if (e?.code === 'ERR_WEB_BROWSER_BLOCKED') throw new Error('Your browser blocked the Google sign-in window. Allow pop-ups for this site and try again.');
+    throw e;
+  }
 
   const result = await collectResult(state);
   if (!result) throw new GoogleCancelled();

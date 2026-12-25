@@ -1,6 +1,6 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useIsFocused, useLocalSearchParams, usePreventRemove, useRouter } from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, BackHandler, StyleSheet, View } from 'react-native';
+import { BackHandler, Platform, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ProgressBar } from '@/components/decor/bits';
 import { DetailsStep, ElementsStep, EstimateStep, EventStep, ReviewStep, ThemeStep } from '@/components/decor/steps';
@@ -9,11 +9,15 @@ import { AnimatedNumber, Rise } from '@/components/motion';
 import { Button, EmptyState, ErrorState, Loading, T, typeStyles } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useKeyboardVisible } from '@/hooks/useKeyboardVisible';
+import { useStepHistory } from '@/hooks/useStepHistory';
 import { useToast } from '@/context/ToastContext';
 import { api } from '@/lib/api';
 import { cacheKey, fetchCached, readCache } from '@/lib/cache';
-import { Catalog, daysUntil, defaultChoices, Draft, Estimate, fitChoices, Plan, planToDraft, pkr, ThemesResult, useCatalog } from '@/lib/decor';
-import { colors, fonts, shadow } from '@/theme';
+import { useLeaveGuard } from '@/lib/leaveGuard';
+import { backOr, Catalog, daysUntil, defaultChoices, Draft, Estimate, fitChoices, Plan, planToDraft, pkr, ThemesResult, useCatalog } from '@/lib/decor';
+import { useWide } from '@/hooks/useWide';
+import { colors, fonts, radius, shadow, space } from '@/theme';
+import { showAlert } from '@/lib/alert';
 
 const STEPS = ['Event', 'Details', 'Theme', 'Decor', 'Estimate', 'Review'];
 
@@ -29,22 +33,48 @@ function newDraft(city: string): Draft {
 
 const detailsOf = (d: Draft) => ({ eventType: d.eventType, date: d.date, city: d.city, venueType: d.venueType, guests: d.guests, area: d.area, budget: d.budget });
 
+// Web: a sidebar link keeps the wizard mounted behind another section, but the "Ceremony decor"
+// link then opens the section at its list on top of it, where it can't be seen or reached. A plan
+// left half-done like that (or dropped without Save or Discard) is offered back the next time the
+// planner opens. `drop` clears the unsaved state of the instance still mounted out of sight.
+type Parked = { userId: string; planId?: string; draft: Draft; step: number; guestsText: string; areaText: string; elementsTouched: boolean; owner: object; drop?: () => void };
+let parked: Parked | null = null;
+
 export default function PlanWizard() {
   const { id } = useLocalSearchParams<{ id?: string }>();
   const { user } = useAuth();
   const { catalog, error: catError, retry: retryCatalog } = useCatalog();
-  const [initial, setInitial] = useState<{ draft: Draft; originalDate?: string } | null>(id ? null : { draft: newDraft(user?.city || 'islamabad') });
+  const [initial, setInitial] = useState<{ draft: Draft; originalDate?: string; locked?: boolean } | null>(id ? null : { draft: newDraft(user?.city || 'islamabad') });
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadStatus, setLoadStatus] = useState<number | null>(null);
+  const [offer] = useState(() => (parked && parked.userId === user?.id && (parked.planId ?? '') === (id ?? '') ? parked : null));
+  const [restore, setRestore] = useState<Parked | null>(null);
+  useEffect(() => {
+    if (!offer) return;
+    if (parked === offer) parked = null;
+    offer.drop?.();
+    showAlert('Continue your unsaved plan?', 'You left this plan part-way through. Pick up where you stopped, or start again.', [
+      { text: 'Start again', style: 'cancel' },
+      { text: 'Continue', onPress: () => setRestore(offer) },
+    ]);
+  }, [offer]);
 
   // Editing usually starts from the plan screen, which has just loaded (and cached) this plan.
   const loadPlan = useCallback(() => {
     if (!id) return;
     setLoadError(null);
+    setLoadStatus(null);
     const path = `/decor/plans/${id}`;
     const hit = readCache<{ plan: Plan }>(cacheKey(path));
     (hit?.fresh ? Promise.resolve(hit.data) : fetchCached<{ plan: Plan }>(path))
-      .then(({ plan }) => setInitial({ draft: planToDraft(plan), originalDate: plan.date }))
-      .catch((e) => setLoadError(e.message));
+      .then(({ plan }) => {
+        const status = plan.request?.status;
+        setInitial({ draft: planToDraft(plan), originalDate: plan.date, locked: status === 'accepted' || status === 'completed' });
+      })
+      .catch((e) => {
+        setLoadStatus(typeof e?.status === 'number' ? e.status : null);
+        setLoadError(e.message);
+      });
   }, [id]);
   useEffect(loadPlan, [loadPlan]);
 
@@ -60,7 +90,12 @@ export default function PlanWizard() {
     return (
       <Page>
         <TopBar title={id ? 'Edit plan' : 'Plan a ceremony'} />
-        <ErrorState message={(catError || loadError)!} onRetry={() => (catError ? retryCatalog() : loadPlan())} />
+        <ErrorState
+          message={(catError || loadError)!}
+          status={catError ? null : loadStatus}
+          thing={catError ? undefined : 'decor plan'}
+          onRetry={() => (catError ? retryCatalog() : loadPlan())}
+        />
       </Page>
     );
   }
@@ -74,26 +109,67 @@ export default function PlanWizard() {
       </Page>
     );
   }
-  return <Wizard catalog={catalog} initial={initial.draft} originalDate={initial.originalDate} planId={id} />;
+  // Opened from its address (or a bookmark) after a decorator quoted. Unsaved changes picked up
+  // again still open: saving them offers a new plan.
+  if (id && initial.locked && !restore) return <LockedPlan id={id} />;
+  return <Wizard key={restore ? 'restored' : 'new'} catalog={catalog} initial={initial.draft} originalDate={initial.originalDate} planId={id} userId={user.id} restore={restore} />;
+}
+
+function LockedPlan({ id }: { id: string }) {
+  const router = useRouter();
+  const toast = useToast();
+  const busy = useRef(false);
+  const goBack = () => backOr(router, `/decor/${id}`);
+
+  async function duplicate() {
+    if (busy.current) return;
+    busy.current = true;
+    try {
+      const r = await api<{ plan: Plan }>(`/decor/plans/${id}/duplicate`, { method: 'POST' });
+      toast('Plan duplicated');
+      router.replace(`/decor/${r.plan.id}`);
+    } catch (e: any) {
+      toast(e.message, 'error');
+      busy.current = false;
+    }
+  }
+
+  return (
+    <Page>
+      <TopBar title="Edit plan" onBack={goBack} />
+      <EmptyState
+        icon="lock-closed-outline"
+        title="This plan is locked"
+        text="A decorator has quoted on this plan, so it can’t be edited. Duplicate it to try changes."
+        secondary="Back to plan"
+        onSecondary={goBack}
+        action="Duplicate"
+        actionIcon="copy-outline"
+        onAction={duplicate}
+      />
+    </Page>
+  );
 }
 
 type Errors = Partial<Record<keyof Draft, string>>;
 
-function Wizard({ catalog, initial, originalDate, planId }: { catalog: Catalog; initial: Draft; originalDate?: string; planId?: string }) {
+function Wizard({ catalog, initial, originalDate, planId, userId, restore }: { catalog: Catalog; initial: Draft; originalDate?: string; planId?: string; userId: string; restore: Parked | null }) {
   const router = useRouter();
   const toast = useToast();
   const insets = useSafeAreaInsets();
   const keyboardUp = useKeyboardVisible();
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState(restore?.step ?? 0);
   // An older plan may hold a style its event no longer offers (e.g. the Mehndi swing on a nikah).
-  const [draft, setDraft] = useState<Draft>(() => (initial.eventType ? { ...initial, elements: fitChoices(catalog, initial.eventType, initial.elements) } : initial));
-  const [guestsText, setGuestsText] = useState(String(initial.guests));
-  const [areaText, setAreaText] = useState(String(initial.area));
+  const [draft, setDraft] = useState<Draft>(() => restore?.draft ?? (initial.eventType ? { ...initial, elements: fitChoices(catalog, initial.eventType, initial.elements) } : initial));
+  const [guestsText, setGuestsText] = useState(restore?.guestsText ?? String(initial.guests));
+  const [areaText, setAreaText] = useState(restore?.areaText ?? String(initial.area));
   const [errors, setErrors] = useState<Errors>({});
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(!!restore);
   // Until the home owner edits the decor, it follows the guests and area.
-  const [elementsTouched, setElementsTouched] = useState(!!planId);
+  const [elementsTouched, setElementsTouched] = useState(restore?.elementsTouched ?? !!planId);
   const [saving, setSaving] = useState(false);
+  // Cleared by Save and Discard, so only a plan left behind is offered back (see `parked`).
+  const parkable = useRef(true);
 
   const [themes, setThemes] = useState<{ key: string; data: ThemesResult | null; loading: boolean; error: string | null }>({ key: '', data: null, loading: false, error: null });
   const [est, setEst] = useState<{ data: Estimate | null; loading: boolean; error: string | null }>({ data: null, loading: false, error: null });
@@ -158,7 +234,11 @@ function Wizard({ catalog, initial, originalDate, planId }: { catalog: Catalog; 
   const estimating = step >= 2 && !!draft.themeId && draft.elements.length > 0;
   const lastTick = useRef(estTick);
   useEffect(() => {
-    if (!estimating) return;
+    if (!estimating) {
+      // Nothing chosen (every piece turned off, or a new event): no total to show or wait for.
+      if (!draft.themeId || !draft.elements.length) setEst({ data: null, loading: false, error: null });
+      return;
+    }
     const retry = lastTick.current !== estTick;
     lastTick.current = estTick;
     const known = retry ? undefined : estMemo.current.get(estKey);
@@ -181,6 +261,8 @@ function Wizard({ catalog, initial, originalDate, planId }: { catalog: Catalog; 
       live = false;
       clearTimeout(t);
     };
+    // The key covers the draft.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [estKey, estimating, estTick]);
 
   const theme = useMemo(() => themes.data?.themes.find((t) => t.id === draft.themeId), [themes.data, draft.themeId]);
@@ -192,8 +274,9 @@ function Wizard({ catalog, initial, originalDate, planId }: { catalog: Catalog; 
       const unchanged = originalDate && new Date(originalDate).getTime() === new Date(draft.date).getTime();
       if (!draft.date) e.date = 'Please choose the event date.';
       else if (daysUntil(draft.date) < 0 && !unchanged) e.date = 'The event date cannot be in the past.';
-      if (!draft.guests || draft.guests < 10 || draft.guests > 3000) e.guests = 'Between 10 and 3,000.';
-      if (!draft.area || draft.area < 200 || draft.area > 100000) e.area = 'Between 200 and 100,000.';
+      else if (new Date(draft.date).getTime() < Date.now() && !unchanged) e.date = 'That time has already passed today. Please choose a later time.';
+      if (!draft.guests || draft.guests < 10 || draft.guests > 3000) e.guests = 'Guests must be between 10 and 3,000.';
+      if (!draft.area || draft.area < 200 || draft.area > 100000) e.area = 'Area must be between 200 and 100,000 sq ft.';
       if (draft.budget < event.budget.min || draft.budget > event.budget.max) e.budget = `Choose between ${pkr(event.budget.min)} and ${pkr(event.budget.max)}.`;
     }
     if (s === 2 && !draft.themeId) e.themeId = 'Please choose a theme to continue.';
@@ -218,28 +301,102 @@ function Wizard({ catalog, initial, originalDate, planId }: { catalog: Catalog; 
     if (step < STEPS.length - 1) go(step + 1);
   }
 
+  const discardText = planId ? 'Your changes to this plan will be lost.' : 'This plan has not been saved yet.';
+  // On web the browser's back button, a sidebar link or closing the tab can leave the wizard
+  // too, so ask there as well. Android asks through the hardware back handler below. Only while
+  // the wizard is on screen: a sidebar link keeps it mounted behind another section, where a
+  // reload shouldn't warn about it.
+  const focused = useIsFocused();
+  const me = useRef({}).current;
+  const latest = useRef<Parked | null>(null);
+  latest.current = Platform.OS === 'web' && dirty && parkable.current ? { userId, planId, draft, step, guestsText, areaText, elementsTouched, owner: me } : null;
+  useEffect(() => {
+    if (latest.current && !focused) parked = { ...latest.current, drop: () => { parkable.current = false; setDirty(false); } };
+    else if (parked?.owner === me) parked = null;
+  }, [focused, dirty, draft, step, guestsText, areaText, elementsTouched, me]);
+  useEffect(() => {
+    parkable.current = true;
+    return () => {
+      // Dropped while still unsaved: keep it, without `drop` as nothing is left to clear.
+      if (parkable.current && latest.current) parked = latest.current;
+    };
+  }, []);
+  // The browser's Back button steps back through the wizard (like the Back button in the footer),
+  // also after a reload or when opened from a typed address, where there is nothing in the app to
+  // go back to. Only from the first step does it offer to leave.
+  const stepRef = useRef(step);
+  stepRef.current = step;
+  const stepHistory = useStepHistory(step, focused, () => setStep((s) => Math.max(0, s - 1)));
+  const allowLeave = usePreventRemove(Platform.OS === 'web' && focused && (dirty || step > 0), ({ repeat }) => {
+    if (stepRef.current > 0) {
+      setStep(stepRef.current - 1);
+      return;
+    }
+    if (!dirty) {
+      repeat();
+      return;
+    }
+    showAlert('Discard changes?', discardText, [
+      { text: 'Keep editing', style: 'cancel' },
+      {
+        text: 'Discard',
+        style: 'destructive',
+        onPress: () => {
+          setDirty(false);
+          parkable.current = false;
+          repeat();
+        },
+      },
+    ]);
+  });
+
+  // A sidebar link opens another section without closing the wizard, so the check above never runs.
+  useLeaveGuard(Platform.OS === 'web' && focused && dirty, (leave) => {
+    showAlert('Discard changes?', discardText, [
+      { text: 'Keep editing', style: 'cancel' },
+      {
+        text: 'Discard',
+        style: 'destructive',
+        onPress: () => {
+          setDirty(false);
+          parkable.current = false;
+          allowLeave();
+          stepHistory.release().then(leave);
+        },
+      },
+    ]);
+  });
+
   const back = useCallback(() => {
     if (step > 0) {
       go(step - 1);
       return true;
     }
+    // Back from editing returns to the plan; a new plan returns to the list.
+    const leave = () => {
+      setDirty(false);
+      parkable.current = false;
+      allowLeave();
+      backOr(router, planId ? `/decor/${planId}` : '/decor');
+    };
     if (!dirty) {
-      router.back();
+      leave();
       return true;
     }
-    Alert.alert('Discard changes?', planId ? 'Your changes to this plan will be lost.' : 'This plan has not been saved yet.', [
+    showAlert('Discard changes?', discardText, [
       { text: 'Keep editing', style: 'cancel' },
-      { text: 'Discard', style: 'destructive', onPress: () => router.back() },
+      { text: 'Discard', style: 'destructive', onPress: leave },
     ]);
     return true;
-  }, [step, dirty, planId, router]);
+  }, [step, dirty, planId, router, discardText, allowLeave]);
 
   useEffect(() => {
     const sub = BackHandler.addEventListener('hardwareBackPress', back);
     return () => sub.remove();
   }, [back]);
 
-  async function save() {
+  // `asNew`: keep the changes as a separate plan, when the one being edited got locked meanwhile.
+  async function save(asNew = false) {
     const all = [0, 1, 2, 3].reduce<Errors>((acc, s) => ({ ...acc, ...validate(s) }), {});
     if (Object.keys(all).length) {
       setErrors(all);
@@ -249,38 +406,54 @@ function Wizard({ catalog, initial, originalDate, planId }: { catalog: Catalog; 
     setSaving(true);
     try {
       const body = { ...draft, title: draft.title.trim(), notes: draft.notes.trim(), venueName: draft.venueName.trim() };
-      const r = planId
+      const update = planId && !asNew;
+      // Like Duplicate, so two plans don't end up with the same name.
+      if (asNew && body.title && body.title === initial.title) body.title = `Copy of ${body.title}`.slice(0, 80);
+      const r = update
         ? await api<{ plan: Plan }>(`/decor/plans/${planId}`, { method: 'PUT', body })
         : await api<{ plan: Plan }>('/decor/plans', { method: 'POST', body });
-      toast(planId ? 'Plan updated' : 'Decor plan saved');
+      toast(update ? 'Plan updated' : 'Decor plan saved');
       setDirty(false);
-      if (planId) router.back();
+      parkable.current = false;
+      allowLeave();
+      // The saved plan takes this screen's place in the browser history, not the extra step entry.
+      await stepHistory.release();
+      if (update) backOr(router, `/decor/${planId}`);
       else router.replace(`/decor/${r.plan.id}`);
     } catch (e: any) {
-      toast(e.message, 'error');
+      // A decorator quoted while this was being edited: don't lose the changes.
+      if (planId && !asNew && e?.status === 409) {
+        showAlert('This plan is now locked', 'A decorator quoted on it while you were editing. You can save your changes as a new plan instead.', [
+          { text: 'Keep editing', style: 'cancel' },
+          { text: 'Save as new plan', onPress: () => save(true) },
+        ]);
+      } else toast(e.message, 'error');
     } finally {
       setSaving(false);
     }
   }
 
+  const wide = useWide();
   const total = est.data?.total;
   const over = total != null && total > draft.budget;
-  const showTotal = !!draft.themeId && total != null;
+  const showTotal = !!draft.themeId && draft.elements.length > 0 && total != null;
+
   const shown = showTotal ? total : draft.budget;
   // Kept outside the step's Page (which re-mounts per step) so the numbers glide between values.
+  // Desktop: one slim floating bar (totals left, sized buttons right). Phones: totals over full-width buttons.
   const footer = (
-    <View style={[styles.footer, { paddingBottom: insets.bottom + 12 }]}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 12 }}>
-        <View style={{ flex: 1 }}>
+    <View style={[styles.footer, wide ? styles.footerWide : { paddingBottom: insets.bottom + 12 }]}>
+      <View style={[{ flexDirection: 'row', alignItems: 'center' }, wide ? { flex: 1, gap: 28 } : { marginBottom: 12 }]}>
+        <View style={wide ? undefined : { flex: 1 }}>
           <T variant="caption">{showTotal ? (est.error && !est.loading ? 'Total (out of date)' : 'Running total') : 'Budget'}</T>
           {shown ? (
             <AnimatedNumber value={shown} format={pkr} style={[styles.total, { color: over ? colors.danger : colors.ink }]} />
           ) : (
-            <T style={styles.total} color={colors.muted}>Not set</T>
+            <T variant="bodyStrong" color={colors.muted} style={{ marginTop: 4 }}>Set in the next step</T>
           )}
         </View>
         {showTotal && (
-          <View style={{ alignItems: 'flex-end' }}>
+          <View style={{ alignItems: wide ? 'flex-start' : 'flex-end' }}>
             {/* The number stays mounted while a new estimate loads, so it glides from the old value. */}
             {est.loading ? (
               <T variant="caption" color={colors.forest} style={{ fontFamily: fonts.semibold }}>Updating…</T>
@@ -296,11 +469,11 @@ function Wizard({ catalog, initial, originalDate, planId }: { catalog: Catalog; 
         )}
       </View>
       <View style={{ flexDirection: 'row', gap: 10 }}>
-        {step > 0 && <Button title="Back" kind="secondary" icon="chevron-back" onPress={back} style={{ flex: 1 }} />}
+        {step > 0 && <Button title="Back" kind="secondary" icon="chevron-back" onPress={back} style={wide ? { minWidth: 130 } : { flex: 1 }} />}
         {step < STEPS.length - 1 ? (
-          <Button title="Continue" iconRight="arrow-forward" onPress={next} style={{ flex: 2 }} />
+          <Button title="Continue" iconRight="arrow-forward" onPress={next} style={wide ? { minWidth: 210 } : { flex: 2 }} />
         ) : (
-          <Button title={planId ? 'Save changes' : 'Save plan'} icon="checkmark" onPress={save} loading={saving} style={{ flex: 2 }} />
+          <Button title={planId ? 'Save changes' : 'Save plan'} icon="checkmark" onPress={() => save()} loading={saving} style={wide ? { minWidth: 210 } : { flex: 2 }} />
         )}
       </View>
     </View>
@@ -308,7 +481,7 @@ function Wizard({ catalog, initial, originalDate, planId }: { catalog: Catalog; 
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.bg }}>
-      <Page key={step} keyboard contentStyle={{ paddingBottom: 190 + insets.bottom }}>
+      <Page key={step} keyboard contentStyle={{ paddingBottom: (wide ? 130 : 190) + insets.bottom }}>
         <TopBar title={planId ? 'Edit plan' : 'Plan a ceremony'} onBack={back} />
         <Gutter>
           <ProgressBar step={step} total={STEPS.length} labels={STEPS} />
@@ -373,5 +546,18 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: colors.line,
     ...shadow,
+  },
+  footerWide: {
+    left: space.gutter,
+    right: space.gutter,
+    bottom: 16,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 20,
+    paddingVertical: 12,
+    borderRadius: radius.xl,
+    borderWidth: 1,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
   },
 });

@@ -1,6 +1,6 @@
 import { Ionicons } from '@expo/vector-icons';
 import { memo, useCallback, useRef, useState } from 'react';
-import { Alert, StyleSheet, View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { LayoutAnimationConfig } from 'react-native-reanimated';
 import { Gutter, Page, TopBar } from '@/components/layout';
 import { Animated, AnimatedNumber, presets, Rise } from '@/components/motion';
@@ -8,15 +8,25 @@ import { Button, EmptyState, ErrorState, Loading, T } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import { useFetch } from '@/hooks/useFetch';
+import { useWide } from '@/hooks/useWide';
 import { api } from '@/lib/api';
-import { Booking, DECLINE_REASONS, formatPKR, todayPk } from '@/lib/bookings';
+import { acceptBlocked, Booking, DECLINE_REASONS, endedNote, formatPKR, recentlyCancelled, todayPk } from '@/lib/bookings';
 import { colors, fonts, radius } from '@/theme';
-import { BookingCard } from './BookingCard';
+import { showAlert } from '@/lib/alert';
+import { BookingCard, cardExit, cardGrid } from './BookingCard';
+import { CancelledNotices } from './CancelledNotices';
 import { useRefocus } from './CustomerView';
-import { Segmented } from './parts';
+import { Note, Segmented } from './parts';
 import { ReasonSheet } from './Sheets';
 
-type Tab = 'requests' | 'today' | 'upcoming' | 'completed';
+type Tab = 'requests' | 'today' | 'upcoming' | 'past';
+
+const EMPTY: Record<Tab, { icon: 'mail-open-outline' | 'calendar-clear-outline' | 'time-outline'; title: string; text: string }> = {
+  requests: { icon: 'mail-open-outline', title: 'No new requests', text: 'New bookings from home owners in your service areas will appear here.' },
+  today: { icon: 'calendar-clear-outline', title: 'Nothing on today', text: 'Visits booked for today will appear here.' },
+  upcoming: { icon: 'calendar-clear-outline', title: 'No upcoming visits', text: 'Visits you accept will appear here.' },
+  past: { icon: 'time-outline', title: 'No past visits yet', text: 'Finished and cancelled visits will be kept here.' },
+};
 
 export function GardenerView() {
   const toast = useToast();
@@ -25,6 +35,7 @@ export function GardenerView() {
   const [tab, setTab] = useState<Tab>('requests');
   const [busy, setBusy] = useState<string | null>(null);
   const [declining, setDeclining] = useState<Booking | null>(null);
+  const wide = useWide();
   useRefocus(list.revalidate);
 
   const today = todayPk();
@@ -33,18 +44,21 @@ export function GardenerView() {
   // Today also holds earlier visits that still need starting or completing.
   const todays = items.filter((b) => (b.status === 'confirmed' || b.status === 'in_progress') && b.date <= today);
   const upcoming = items.filter((b) => b.status === 'confirmed' && b.date > today);
-  const completed = items.filter((b) => b.status === 'completed').reverse();
+  const past = items.filter((b) => b.status === 'completed' || b.status === 'cancelled' || b.status === 'declined').reverse();
+  const completed = past.filter((b) => b.status === 'completed');
+  const calledOff = recentlyCancelled(items);
   const earned = completed.reduce((s, b) => s + b.price.total, 0);
-  const shown = { requests, today: todays, upcoming, completed }[tab];
+  const shown = { requests, today: todays, upcoming, past }[tab];
 
   async function accept(b: Booking) {
     setBusy(b.id);
     try {
-      await api(`/bookings/${b.id}/accept`, { method: 'POST' });
-      toast(`Accepted. ${b.service.name} on ${b.when}.`);
+      // The time on screen goes along, so a visit that was moved meanwhile isn't accepted unseen.
+      const r = await api<{ booking: Booking }>(`/bookings/${b.id}/accept`, { method: 'POST', body: { date: b.date, slot: b.slot } });
+      toast(`Accepted. ${r.booking.service.name} on ${r.booking.when}.`);
       list.reload();
     } catch (e: any) {
-      toast(e.message, 'error');
+      toast(e.message, e.code === 'changed' ? 'info' : 'error');
       list.reload();
     } finally {
       setBusy(null);
@@ -53,7 +67,7 @@ export function GardenerView() {
 
   function decline(b: Booking) {
     if (!b.open) return setDeclining(b);
-    Alert.alert('Pass on this request?', 'It will be hidden from your list and stay open for other gardeners.', [
+    showAlert('Pass on this request?', 'It will be hidden from your list and stay open for other gardeners.', [
       { text: 'Keep it', style: 'cancel' },
       {
         text: 'Pass',
@@ -90,7 +104,7 @@ export function GardenerView() {
         <T variant="eyebrow">Service bookings</T>
         <T variant="display" style={{ marginTop: 6 }}>Your schedule.</T>
         <T variant="body" color={colors.muted} style={{ marginTop: 6 }}>
-          {user?.professional?.availableDays?.length ? `Working ${user.professional.availableDays.join(', ')}` : 'Set your working days so home owners can book you.'}
+          {user?.professional?.availableDays?.length ? `Working ${user.professional.availableDays.join(', ')}` : 'No working days set yet, so home owners can book you on any day.'}
         </T>
 
         <View style={styles.stats}>
@@ -111,14 +125,16 @@ export function GardenerView() {
             { key: 'requests', label: 'Requests' },
             { key: 'today', label: 'Today' },
             { key: 'upcoming', label: 'Upcoming' },
-            { key: 'completed', label: 'Done' },
+            { key: 'past', label: 'Past' },
           ]}
         />
-        {tab === 'completed' && completed.length > 0 && (
+        {tab === 'past' && completed.length > 0 && (
           <T variant="caption" style={{ marginTop: 12 }}>
-            {completed.length} visits completed · <T variant="caption" color={colors.ink} style={{ fontFamily: fonts.semibold }}>{formatPKR(earned)}</T> in bookings
+            {completed.length} {completed.length === 1 ? 'visit' : 'visits'} completed · <T variant="caption" color={colors.ink} style={{ fontFamily: fonts.semibold }}>{formatPKR(earned)}</T> in bookings
           </T>
         )}
+
+        {(tab === 'today' || tab === 'upcoming') && <CancelledNotices items={calledOff} style={{ marginTop: 16 }} />}
 
         <View style={{ marginTop: 16 }}>
           {list.loading && !list.data ? (
@@ -126,11 +142,7 @@ export function GardenerView() {
           ) : list.error && !list.data ? (
             <ErrorState message={list.error} onRetry={list.refresh} />
           ) : shown.length === 0 ? (
-            <EmptyState
-              icon={tab === 'requests' ? 'mail-open-outline' : tab === 'completed' ? 'ribbon-outline' : 'calendar-clear-outline'}
-              title={tab === 'requests' ? 'No new requests' : tab === 'today' ? 'Nothing on today' : tab === 'upcoming' ? 'No upcoming visits' : 'No completed visits yet'}
-              text={tab === 'requests' ? 'New bookings from home owners in your service areas will appear here.' : 'Pull down to refresh.'}
-            />
+            <EmptyState {...EMPTY[tab]} />
           ) : (
             // Keyed by tab: a tab switch mounts a fresh list that rises in, and skipExiting stops the
             // old tab's cards lingering as fading ghosts over it. An accepted, passed or declined
@@ -138,14 +150,16 @@ export function GardenerView() {
             // Rows get only stable props (no inline footer element), so the memoised cards skip
             // re-rendering on background refreshes and when another row's Accept is busy.
             <LayoutAnimationConfig key={tab} skipExiting>
-              <View style={{ gap: 12 }}>
+              <View style={wide ? cardGrid.grid : { gap: 12 }}>
                 {shown.map((b, i) => (
-                  <Animated.View key={b.id} exiting={presets.exit} layout={presets.layout}>
-                    <Rise index={i}>
+                  <Animated.View key={b.id} exiting={cardExit} layout={presets.layout} style={wide && cardGrid.item}>
+                    <Rise index={i} style={wide && { flex: 1 }}>
                       {tab === 'requests' ? (
-                        <RequestRow booking={b} busy={busy === b.id} onAccept={onAccept} onDecline={onDecline} />
+                        <RequestRow booking={b} busy={busy === b.id} onAccept={onAccept} onDecline={onDecline} fill={wide} />
+                      ) : tab === 'past' ? (
+                        <PastRow booking={b} fill={wide} />
                       ) : (
-                        <BookingCard booking={b} who="customer" />
+                        <BookingCard booking={b} who="customer" fill={wide} />
                       )}
                     </Rise>
                   </Animated.View>
@@ -180,22 +194,32 @@ export function GardenerView() {
 
 // A request card with its Pass/Decline and Accept buttons. Memoised: it re-renders only when
 // its booking object or its own busy flag changes.
-const RequestRow = memo(function RequestRow({ booking: b, busy, onAccept, onDecline }: { booking: Booking; busy: boolean; onAccept: (b: Booking) => void; onDecline: (b: Booking) => void }) {
+const RequestRow = memo(function RequestRow({ booking: b, busy, onAccept, onDecline, fill }: { booking: Booking; busy: boolean; onAccept: (b: Booking) => void; onDecline: (b: Booking) => void; fill?: boolean }) {
+  const blocked = acceptBlocked(b);
   return (
     <BookingCard
       booking={b}
       who="customer"
+      fill={fill}
       footer={
         <View style={{ marginTop: 12 }}>
-          {b.open && <T variant="caption" color={colors.text} style={{ marginBottom: 10 }}>Open to all gardeners nearby. The first to accept gets the visit.</T>}
+          {blocked ? (
+            <Note text={blocked} style={{ marginBottom: 10 }} />
+          ) : b.open && <T variant="caption" color={colors.text} style={{ marginBottom: 10 }}>Open to all gardeners nearby. The first to accept gets the visit.</T>}
           <View style={{ flexDirection: 'row', gap: 10 }}>
             <Button title={b.open ? 'Pass' : 'Decline'} kind="outline" small onPress={() => onDecline(b)} style={{ flex: 1 }} />
-            <Button title="Accept" icon="checkmark" small loading={busy} onPress={() => onAccept(b)} style={{ flex: 1 }} />
+            <Button title="Accept" icon="checkmark" small loading={busy} disabled={!!blocked} onPress={() => onAccept(b)} style={{ flex: 1 }} />
           </View>
         </View>
       }
     />
   );
+});
+
+// A finished visit. Cancelled and declined ones say who ended it and why.
+const PastRow = memo(function PastRow({ booking: b, fill }: { booking: Booking; fill?: boolean }) {
+  const note = endedNote(b);
+  return <BookingCard booking={b} who="customer" fill={fill} footer={note ? <T variant="caption" color={colors.text} style={{ marginTop: 10 }}>{note}</T> : undefined} />;
 });
 
 const styles = StyleSheet.create({

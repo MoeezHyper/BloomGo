@@ -1,6 +1,7 @@
 // Garden Service Booking: service catalog, time slots and price estimates.
 // Dates are plain 'YYYY-MM-DD' strings in Pakistan time (PKT, UTC+5, no DST).
 const { cityById } = require('../data/cities');
+const { pkToday } = require('../utils');
 
 const PKT_OFFSET_MS = 5 * 3600000;
 const DAY_MS = 86400000;
@@ -130,17 +131,40 @@ const slotById = (id) => SLOTS.find((s) => s.id === id);
 const sizeById = (id) => SIZES.find((s) => s.id === id);
 const addOnById = (id) => ADD_ONS.find((a) => a.id === id);
 
+// ---- Visit length ----
+// A visit can last longer than the slot it starts in, so it takes every slot it runs into.
+const DEFAULT_HOURS = 2;
+const DAY_END = SLOTS[SLOTS.length - 1].end;
+const visitHours = (serviceId, addOns = []) => (serviceById(serviceId)?.durationHours ?? DEFAULT_HOURS) + (addOns.includes('extra-hour') ? 1 : 0);
+const runsLate = (slotId, hours) => slotById(slotId).start + hours > DAY_END;
+
+function slotsCovered(slotId, hours) {
+  const first = slotById(slotId);
+  return first ? SLOTS.filter((s) => s.start >= first.start && s.start < first.start + hours).map((s) => s.id) : [slotId];
+}
+
+// "8 – 11 AM", "10 AM – 4 PM"
+function rangeLabel(slotId, hours) {
+  const { start } = slotById(slotId);
+  const end = start + hours;
+  const half = (h) => (h < 12 ? 'AM' : 'PM');
+  const h12 = (h) => h % 12 || 12;
+  return `${h12(start)}${half(start) === half(end) ? '' : ` ${half(start)}`} – ${h12(end)} ${half(end)}`;
+}
+
 // ---- Time ----
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
-const todayPk = (now = Date.now()) => new Date(now + PKT_OFFSET_MS).toISOString().slice(0, 10);
+const todayPk = (now = Date.now()) => pkToday(now);
 const addDays = (date, n) => new Date(Date.parse(`${date}T00:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
 const weekdayOf = (date) => WEEKDAYS[new Date(`${date}T00:00:00Z`).getUTCDay()];
+// "Sunday"
+const dayName = (date) => new Date(`${date}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', timeZone: 'UTC' });
 const isValidDate = (date) => typeof date === 'string' && DATE_RE.test(date) && !Number.isNaN(Date.parse(`${date}T00:00:00Z`)) && addDays(date, 0) === date;
 
-function slotTimes(date, slotId) {
+function slotTimes(date, slotId, hours = DEFAULT_HOURS) {
   const slot = slotById(slotId);
   const midnight = Date.parse(`${date}T00:00:00Z`) - PKT_OFFSET_MS;
-  return { startAt: new Date(midnight + slot.start * 3600000), endAt: new Date(midnight + slot.end * 3600000) };
+  return { startAt: new Date(midnight + slot.start * 3600000), endAt: new Date(midnight + (slot.start + hours) * 3600000) };
 }
 
 function bookingWindow(now = Date.now()) {
@@ -161,6 +185,40 @@ const worksOn = (gardener, date) => {
   return days.length === 0 || days.includes(weekdayOf(date));
 };
 
+// Working hours are free text ("9:00 AM - 5:00 PM", "9-5", "9 AM - 1 PM, 3 PM - 6 PM"). Returns
+// a list of { start, end } in 24-hour time, or null (any slot) for "Flexible" or anything unclear.
+// "5-7 hours a day" is a length, not a time.
+const HOURS_RE = /(?<!\d)(\d{1,2})(?:[:.](\d{2}))?\s*([ap])?\.?(?:m\b)?\.?\s*(?:-|–|—|to|till|until)\s*(\d{1,2})(?:[:.](\d{2}))?\s*([ap])?\.?(?:m\b)?(?!\d|\s*(?:hours?|hrs?)\b)/gi;
+function readHours(m) {
+  const at = (h, min, half) => (half ? (h % 12) + (half.toLowerCase() === 'p' ? 12 : 0) : h) + (Number(min) || 0) / 60;
+  let start = at(Number(m[1]), m[2], m[3]);
+  let end = at(Number(m[4]), m[5], m[6]) || 24;
+  const clear = !!(m[3] || m[6]) || start > 12 || end > 12;
+  // "1 - 5" and "2 - 6 PM" start in the afternoon; "6 - 12", "06:00 - 11:00" and "6 - 5 PM" in the morning.
+  if (!m[3] && start < 7 && end > start) {
+    const morning = m[6] ? end <= start + 12 : end > 12 || (start >= 5 && (end >= 10 || m[1].startsWith('0')));
+    if (!morning) start += 12;
+  }
+  if (end <= start && !m[6]) end += 12;
+  return { start, end, clear };
+}
+
+const fits = (w, slot, hours) => slot.start >= w.start && slot.start + hours <= w.end;
+
+function workingHours(gardener) {
+  const ranges = [...(gardener?.professional?.hours || '').matchAll(HOURS_RE)].map(readHours).filter((w) => w.end - w.start >= DEFAULT_HOURS && w.end <= 24);
+  // A guess ("5 - 9") that leaves no slot to book is a wrong guess.
+  return ranges.some((w) => w.clear || SLOTS.some((s) => fits(w, s, DEFAULT_HOURS))) ? ranges : null;
+}
+
+const inHours = (gardener, slotId, hours) => {
+  const ranges = workingHours(gardener);
+  return !ranges || ranges.some((w) => fits(w, slotById(slotId), hours));
+};
+
+// Whether a visit starting in this slot fits the gardener's working day.
+const canCover = (gardener, date, slotId, hours) => worksOn(gardener, date) && !runsLate(slotId, hours) && inHours(gardener, slotId, hours);
+
 // Gardeners that serve a city: listed service areas, or their own city when none are set.
 const servesCity = (gardener, city) => {
   const areas = gardener?.professional?.serviceAreas || [];
@@ -178,8 +236,9 @@ function whenLabel(date, slotId) {
 const roundTo10 = (n) => Math.round(n / 10) * 10;
 const formatPKR = (n) => `Rs ${Math.round(n).toLocaleString('en-US')}`;
 
-// Server-side estimate shown line by line in the app and stored on the booking.
-function estimate({ service, size, addOns = [], city, date, gardener }) {
+// Server-side estimate shown line by line in the app and stored on the booking. `agreed` is
+// the price already on a booking being moved: its extra hour keeps the agreed rate.
+function estimate({ service, size, addOns = [], city, date, gardener, agreed }) {
   const sz = sizeById(size);
   const lines = [];
   const base = roundTo10(service.basePrice * sz.multiplier);
@@ -187,6 +246,11 @@ function estimate({ service, size, addOns = [], city, date, gardener }) {
   for (const id of addOns) {
     const a = addOnById(id);
     if (!a) continue;
+    const kept = id === 'extra-hour' && agreed?.lines.find((l) => l.key === id);
+    if (kept) {
+      lines.push({ key: id, label: kept.label, detail: kept.detail, amount: kept.amount });
+      continue;
+    }
     const price = id === 'extra-hour' && gardener?.professional?.rate ? gardener.professional.rate : a.price;
     lines.push({ key: id, label: a.name, detail: id === 'extra-hour' && gardener?.professional?.rate ? `At ${gardener.name.split(' ')[0]}’s hourly rate` : a.description, amount: price });
   }
@@ -202,6 +266,26 @@ function estimate({ service, size, addOns = [], city, date, gardener }) {
   return { lines, subtotal, visitFee, discount, total: subtotal + visitFee - discount, currency: 'PKR' };
 }
 
+// ---- Upkeep ----
+const STALE_MS = DAY_MS;
+
+// Closed automatically: requests nobody confirmed before the visit time, and confirmed
+// visits that were never started by a day after their end time. Call it before reading
+// or counting bookings.
+async function closeLapsed() {
+  const Booking = require('../models/Booking'); // here because the model uses this file
+  const now = new Date();
+  const close = (filter, note) =>
+    Booking.updateMany(filter, {
+      $set: { status: 'cancelled', cancelReason: note, updatedAt: now },
+      $unset: { claims: 1 },
+      $push: { history: { type: 'cancelled', at: now, byRole: 'system', byName: '', note } },
+      $inc: { __v: 1 },
+    });
+  await close({ status: 'requested', startAt: { $lte: now } }, 'No gardener confirmed the request before the visit time.');
+  await close({ status: 'confirmed', endAt: { $lte: new Date(now.getTime() - STALE_MS) } }, 'The visit was never started, so it was closed automatically.');
+}
+
 module.exports = {
   SERVICES,
   SLOTS,
@@ -215,17 +299,26 @@ module.exports = {
   slotById,
   sizeById,
   addOnById,
+  visitHours,
+  runsLate,
+  slotsCovered,
+  rangeLabel,
   todayPk,
   addDays,
   weekdayOf,
+  dayName,
   isValidDate,
   slotTimes,
   bookingWindow,
   inWindow,
   isTooSoon,
   worksOn,
+  workingHours,
+  inHours,
+  canCover,
   servesCity,
   whenLabel,
   estimate,
   formatPKR,
+  closeLapsed,
 };

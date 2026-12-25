@@ -1,16 +1,22 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import { useCallback, useRef, useState } from 'react';
 import { View } from 'react-native';
-import { OrderRow } from '@/components/gifts/parts';
+import { HomeOwnersOnly, OrderRow } from '@/components/gifts/parts';
 import { Gutter, Page, TopBar } from '@/components/layout';
 import { Segmented } from '@/components/pickers';
 import { Rise } from '@/components/motion';
 import { EmptyState, ErrorState, Loading, T } from '@/components/ui';
+import { useAuth } from '@/context/AuthContext';
 import { useFetch } from '@/hooks/useFetch';
 import { GiftOrder, OrderCounts, useGiftCatalog } from '@/lib/gifts';
 import { colors } from '@/theme';
 
 export default function MyGiftOrders() {
+  const { user } = useAuth();
+  return user?.role === 'customer' ? <MyGiftOrdersScreen /> : <HomeOwnersOnly title="My bouquet orders" />;
+}
+
+function MyGiftOrdersScreen() {
   const router = useRouter();
   const [scope, setScope] = useState<'upcoming' | 'past'>('upcoming');
   const { catalog } = useGiftCatalog();

@@ -1,8 +1,8 @@
 // Date + time picker and budget slider for the decor planner (no native modules).
 import { Ionicons } from '@expo/vector-icons';
 import { useMemo, useRef, useState } from 'react';
-import { PanResponder, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
-import { formatDateTime, formatTime, MONTH_NAMES, pkrShort } from '@/lib/decor';
+import { PanResponder, Platform, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
+import { formatDateTime, formatTime, MONTH_NAMES, pkr, pkrShort } from '@/lib/decor';
 import { colors, fonts, radius } from '@/theme';
 import { Sheet } from '../layout';
 import { Crossfade } from '../motion';
@@ -11,6 +11,7 @@ import { Button, Chip, T, Tap } from '../ui';
 const WEEK = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
 const SLOTS = [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
 const MAX_DAYS_AHEAD = 730;
+const HOUR = 3600000;
 
 const startOfDay = (d: Date) => {
   const x = new Date(d);
@@ -23,7 +24,7 @@ export function DateTimeField({ value, onChange, error, label = 'Date and time',
   return (
     <View style={style}>
       <T variant="label" style={{ marginBottom: 8 }}>{label}</T>
-      <Tap onPress={() => setOpen(true)} style={[styles.field, !!error && { borderColor: colors.danger }]} scaleTo={0.99}>
+      <Tap onPress={() => setOpen(true)} style={[styles.field, !!error && { borderColor: colors.danger }]} scaleTo={0.99} hover="field" accessibilityRole="button" accessibilityLabel={`${label}: ${value ? formatDateTime(value) : "not set"}. Change`}>
         <Ionicons name="calendar-outline" size={19} color={colors.forest} />
         <T variant="bodyStrong" style={{ flex: 1 }} color={value ? colors.ink : colors.faint}>{value ? formatDateTime(value) : 'Choose a date'}</T>
         <Ionicons name="chevron-down" size={18} color={colors.muted} />
@@ -35,13 +36,21 @@ export function DateTimeField({ value, onChange, error, label = 'Date and time',
 }
 
 function DateTimeSheet({ value, onClose, onDone }: { value: string; onClose: () => void; onDone: (iso: string) => void }) {
-  const today = startOfDay(new Date());
+  const now = new Date();
+  const today = startOfDay(now);
+  // Start times that have already passed are not offered today; after the last one, nor is today.
+  const slotsFor = (d: Date) => SLOTS.filter((h) => d.getTime() + h * HOUR > now.getTime());
+  const firstDay = slotsFor(today).length ? today : new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
   const last = new Date(today.getTime() + MAX_DAYS_AHEAD * 86400000);
   const initial = value ? new Date(value) : null;
-  const [picked, setPicked] = useState<Date | null>(initial && initial >= today ? startOfDay(initial) : null);
-  const [hour, setHour] = useState(initial ? initial.getHours() : 19);
+  const [picked, setPicked] = useState<Date | null>(initial && initial >= firstDay ? startOfDay(initial) : null);
+  const [wanted, setHour] = useState(initial ? initial.getHours() : 19);
+  const open = picked ? slotsFor(picked) : SLOTS;
+  // Today with a time that has passed: move to the next one still open.
+  const hour = picked && picked.getTime() + wanted * HOUR <= now.getTime() ? open[0]! : wanted;
   const [month, setMonth] = useState(() => {
-    const base = picked ?? today;
+    const base = picked ?? firstDay;
+
     return new Date(base.getFullYear(), base.getMonth(), 1);
   });
 
@@ -68,13 +77,13 @@ function DateTimeSheet({ value, onClose, onDone }: { value: string; onClose: () 
       footer={<Button title={result ? `Set ${formatDateTime(result)}` : 'Pick a day'} disabled={!result} onPress={() => result && onDone(result.toISOString())} />}
     >
       <View style={styles.monthHead}>
-        <Tap onPress={() => canPrev && shift(-1)} style={[styles.navBtn, !canPrev && styles.navOff]} disabled={!canPrev} scaleTo={0.9} accessibilityLabel="Previous month">
+        <Tap onPress={() => canPrev && shift(-1)} style={[styles.navBtn, !canPrev && styles.navOff]} disabled={!canPrev} scaleTo={0.9} accessibilityRole="button" accessibilityLabel="Previous month">
           <Ionicons name="chevron-back" size={18} color={canPrev ? colors.forest : colors.faint} />
         </Tap>
         <Crossfade contentKey={month.getTime()}>
           <T variant="subheading">{MONTH_NAMES[month.getMonth()]} {month.getFullYear()}</T>
         </Crossfade>
-        <Tap onPress={() => canNext && shift(1)} style={[styles.navBtn, !canNext && styles.navOff]} disabled={!canNext} scaleTo={0.9} accessibilityLabel="Next month">
+        <Tap onPress={() => canNext && shift(1)} style={[styles.navBtn, !canNext && styles.navOff]} disabled={!canNext} scaleTo={0.9} accessibilityRole="button" accessibilityLabel="Next month">
           <Ionicons name="chevron-forward" size={18} color={canNext ? colors.forest : colors.faint} />
         </Tap>
       </View>
@@ -84,11 +93,11 @@ function DateTimeSheet({ value, onClose, onDone }: { value: string; onClose: () 
         ))}
         {cells.map((d, i) => {
           if (!d) return <View key={`e${i}`} style={styles.cell} />;
-          const disabled = d < today || d > last;
+          const disabled = d < firstDay || d > last;
           const active = picked?.getTime() === d.getTime();
           const isToday = d.getTime() === today.getTime();
           return (
-            <Tap key={d.toISOString()} disabled={disabled} onPress={() => setPicked(d)} scaleTo={0.9} style={styles.cell} haptic={!disabled}>
+            <Tap key={d.toISOString()} disabled={disabled} onPress={() => setPicked(d)} scaleTo={0.9} style={styles.cell} haptic={!disabled} accessibilityRole="button" accessibilityLabel={`${d.getDate()} ${MONTH_NAMES[d.getMonth()]} ${d.getFullYear()}${isToday ? ', today' : ''}`} accessibilityState={{ selected: active, disabled }}>
               <View style={[styles.day, active && { backgroundColor: colors.forest }, isToday && !active && { borderWidth: 1.2, borderColor: colors.forest }]}>
                 <Text style={[styles.dayText, disabled && { color: colors.faint }, active && { color: colors.white, fontFamily: fonts.semibold }]}>{d.getDate()}</Text>
               </View>
@@ -98,7 +107,8 @@ function DateTimeSheet({ value, onClose, onDone }: { value: string; onClose: () 
       </Crossfade>
       <T variant="label" style={{ marginTop: 18, marginBottom: 10 }}>Start time</T>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-        {SLOTS.map((h) => {
+        {open.map((h) => {
+
           const d = new Date(2000, 0, 1, h);
           return <Chip key={h} label={formatTime(d)} active={hour === h} onPress={() => setHour(h)} />;
         })}
@@ -146,9 +156,34 @@ export function BudgetSlider({ min, max, value, onChange }: { min: number; max: 
 
   const t = Math.log(Math.max(min, Math.min(max, value)) / min) / Math.log(max / min);
   const THUMB = 26;
+  // Screen readers and the keyboard move the budget one step at a time.
+  const nudge = (dir: 1 | -1) => onChange(Math.max(min, Math.min(max, value + dir * stepFor(dir < 0 ? value - 1 : value))));
+  const keys = Platform.OS === 'web' && {
+    tabIndex: 0 as const,
+    onKeyDown: (e: any) => {
+      const dir = ['ArrowRight', 'ArrowUp'].includes(e.key) ? 1 : ['ArrowLeft', 'ArrowDown'].includes(e.key) ? -1 : 0;
+      if (!dir) return;
+      e.preventDefault();
+      nudge(dir);
+    },
+  };
   return (
     <View>
-      <View style={styles.sliderWrap} onLayout={(e) => setWidth(e.nativeEvent.layout.width)} {...pan.panHandlers}>
+      <View
+        style={styles.sliderWrap}
+        onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+        accessible
+        accessibilityRole="adjustable"
+        accessibilityLabel="Budget"
+        aria-valuemin={min}
+        aria-valuemax={max}
+        aria-valuenow={value}
+        aria-valuetext={pkr(value)}
+        accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
+        onAccessibilityAction={(e) => nudge(e.nativeEvent.actionName === 'increment' ? 1 : -1)}
+        {...keys}
+        {...pan.panHandlers}
+      >
         <View pointerEvents="none" style={styles.sliderTrack}>
           <View style={[styles.sliderFill, { width: `${t * 100}%` }]} />
         </View>
@@ -183,7 +218,7 @@ const styles = StyleSheet.create({
     height: 54,
     borderRadius: radius.md,
     borderWidth: 1.2,
-    borderColor: colors.lineStrong,
+    borderColor: colors.inputBorder,
     backgroundColor: colors.surface,
     paddingHorizontal: 16,
     flexDirection: 'row',

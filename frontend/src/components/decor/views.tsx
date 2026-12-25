@@ -1,14 +1,15 @@
 // Role views of the /decor home: home owner plans, decorator requests, admin overview.
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ReactNode, useCallback, useEffect, useState } from 'react';
+import { ScrollView, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
 import { Gutter, Page, TopBar } from '@/components/layout';
 import { Segmented } from '@/components/pickers';
 import { AnimatedNumber, Rise } from '@/components/motion';
-import { Button, Chip, EmptyState, ErrorState, FadeIn, Input, Loading, T } from '@/components/ui';
+import { Button, Chip, EmptyState, ErrorState, FadeIn, Input, Loading, T, Tap } from '@/components/ui';
 import { useFetch } from '@/hooks/useFetch';
-import { daysUntil, DecorRequest, PlanSummary, prefetchCatalog, RequestStatus, STATUS_META, useCatalog } from '@/lib/decor';
+import { useWide } from '@/hooks/useWide';
+import { daysUntil, DecorRequest, PlanSummary, prefetchCatalog, RequestStatus, statusLabel, useCatalog } from '@/lib/decor';
 import { colors, fonts, radius, space } from '@/theme';
 import { PlanCard, RequestCard } from './bits';
 
@@ -23,6 +24,13 @@ function Header({ eyebrow, title, text }: { eyebrow: string; title: string; text
       </Gutter>
     </>
   );
+}
+
+// Desktop: two cards a row (a lone card keeps the full width). Phones: one column.
+function CardGrid({ count, children }: { count: number; children: (grid: boolean) => ReactNode }) {
+  const wide = useWide();
+  const grid = wide && count > 1;
+  return <View style={grid && styles.grid}>{children(grid)}</View>;
 }
 
 function useReloadOnFocus(reload: () => void) {
@@ -77,11 +85,15 @@ export function CustomerDecorHome() {
             onAction={() => router.push('/decor/plan')}
           />
         ) : (
-          items.map((p, i) => (
-            <Rise key={p.id} index={i}>
-              <PlanCard plan={p} onPress={() => router.push(`/decor/${p.id}`)} />
-            </Rise>
-          ))
+          <CardGrid count={items.length}>
+            {(grid) =>
+              items.map((p, i) => (
+                <Rise key={p.id} index={i} style={grid && styles.gridItem}>
+                  <PlanCard plan={p} fill={grid} onPress={() => router.push(`/decor/${p.id}`)} />
+                </Rise>
+              ))
+            }
+          </CardGrid>
         )}
       </Gutter>
     </Page>
@@ -91,7 +103,7 @@ export function CustomerDecorHome() {
 // ---------- Decorator ----------
 const DECORATOR_TABS: { key: 'new' | 'accepted' | 'past'; label: string; statuses: RequestStatus[] }[] = [
   { key: 'new', label: 'New', statuses: ['pending'] },
-  { key: 'accepted', label: 'Accepted', statuses: ['accepted'] },
+  { key: 'accepted', label: 'Quoted', statuses: ['accepted'] },
   { key: 'past', label: 'Past', statuses: ['completed', 'declined', 'cancelled'] },
 ];
 
@@ -110,7 +122,7 @@ export function DecoratorDecorHome() {
       <Gutter style={styles.stats}>
         {[
           { label: 'New', value: c?.pending ?? 0, icon: 'mail-unread-outline' as const },
-          { label: 'Accepted', value: c?.accepted ?? 0, icon: 'pricetag-outline' as const },
+          { label: 'Quoted', value: c?.accepted ?? 0, icon: 'pricetag-outline' as const },
           { label: 'Completed', value: c?.completed ?? 0, icon: 'checkmark-done-outline' as const },
         ].map((s) => (
           <View key={s.label} style={styles.stat}>
@@ -130,15 +142,19 @@ export function DecoratorDecorHome() {
           ) : !items.length ? (
             <EmptyState
               icon={tab === 'new' ? 'mail-open-outline' : 'calendar-clear-outline'}
-              title={tab === 'new' ? 'No new requests' : tab === 'accepted' ? 'Nothing accepted yet' : 'No past requests'}
+              title={tab === 'new' ? 'No new requests' : tab === 'accepted' ? 'No quotes yet' : 'No past requests'}
               text={tab === 'new' ? 'When home owners send you a decor plan it will appear here.' : 'Requests you have quoted on or closed appear here.'}
             />
           ) : (
-            items.map((r, i) => (
-              <Rise key={r.id} index={i}>
-                <RequestCard request={r} onPress={() => router.push(`/decor/request/${r.id}`)} />
-              </Rise>
-            ))
+            <CardGrid count={items.length}>
+              {(grid) =>
+                items.map((r, i) => (
+                  <Rise key={r.id} index={i} style={grid && styles.gridItem}>
+                    <RequestCard request={r} fill={grid} onPress={() => router.push(`/decor/request/${r.id}`)} />
+                  </Rise>
+                ))
+              }
+            </CardGrid>
           )}
         </View>
       </Gutter>
@@ -147,10 +163,22 @@ export function DecoratorDecorHome() {
 }
 
 // ---------- Admin ----------
+// A row of filter chips. Phones swipe it sideways; a desktop mouse can't, so wide windows wrap it.
+function ChipRow({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
+  const wide = useWide();
+  if (wide) return <View style={[styles.chips, styles.chipsWrap, style]}>{children}</View>;
+  return (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.chips, style]}>
+      {children}
+    </ScrollView>
+  );
+}
+
 const STATUS_FILTERS: (RequestStatus | 'all')[] = ['all', 'pending', 'accepted', 'declined', 'cancelled', 'completed'];
 
 export function AdminDecorHome() {
   const router = useRouter();
+  const wide = useWide();
   const { catalog } = useCatalog();
   const [tab, setTab] = useState<'requests' | 'plans'>('requests');
   const [status, setStatus] = useState<RequestStatus | 'all' | 'none'>('all');
@@ -168,6 +196,11 @@ export function AdminDecorHome() {
   const active = tab === 'requests' ? reqs : plans;
   useReloadOnFocus(active.revalidate);
   const list = tab === 'requests' ? reqs.data?.items : plans.data?.items;
+  const counts = reqs.data?.counts;
+  // A new search or filter is loading and the previous rows are still on screen, so they are dimmed.
+  const stale = active.stale;
+  const what = tab === 'requests' ? 'plan, home owner or decorator' : 'plan, venue or home owner';
+  const filtered = !!search.trim() || status !== 'all' || eventType !== 'all';
 
   return (
     <Page refreshing={active.refreshing} onRefresh={active.refresh}>
@@ -177,46 +210,77 @@ export function AdminDecorHome() {
             setTab(t);
             if (status === 'none') setStatus('all');
           }} />
-        <Input icon="search-outline" placeholder={tab === 'requests' ? 'Search by plan, home owner or decorator' : 'Search by plan, venue or home owner'} value={search} onChangeText={setSearch} style={{ marginTop: 14 }} autoCapitalize="none" />
+        <Input
+          icon="search-outline"
+          placeholder={wide ? `Search by ${what}` : tab === 'requests' ? 'Plan, owner or decorator' : 'Plan, venue or owner'}
+          accessibilityLabel={`Search by ${what}`}
+          value={search}
+          onChangeText={setSearch}
+          style={{ marginTop: 14 }}
+          autoCapitalize="none"
+          maxLength={60}
+          returnKeyType="search"
+          right={
+            search ? (
+              <Tap onPress={() => setSearch('')} hitSlop={10} hover="clear" style={styles.clear} accessibilityRole="button" accessibilityLabel="Clear search">
+                <Ionicons name="close" size={16} color={colors.muted} />
+              </Tap>
+            ) : undefined
+          }
+        />
       </Gutter>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips}>
+      <ChipRow>
         {STATUS_FILTERS.map((s) => {
-          const n = s !== 'all' && tab === 'requests' ? reqs.data?.counts?.[s] : undefined;
-          const label = s === 'all' ? 'Any status' : STATUS_META[s].customerLabel;
+          const n = tab !== 'requests' || !counts ? undefined : s === 'all' ? Object.values(counts).reduce((sum, x) => sum + x, 0) : counts[s];
+          const label = s === 'all' ? 'Any status' : statusLabel(s, 'admin');
           return <Chip key={s} label={n != null ? `${label} · ${n}` : label} active={status === s} onPress={() => setStatus(s)} />;
         })}
         {tab === 'plans' && <Chip label="No request" active={status === 'none'} onPress={() => setStatus('none')} />}
-      </ScrollView>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={[styles.chips, { paddingTop: 0 }]}>
+      </ChipRow>
+      <ChipRow style={{ paddingTop: 0 }}>
         <Chip label="All events" active={eventType === 'all'} onPress={() => setEventType('all')} tone="sage" />
         {catalog?.eventTypes.map((e) => (
           <Chip key={e.id} label={e.label} icon={e.icon} active={eventType === e.id} onPress={() => setEventType(e.id)} tone="sage" />
         ))}
-      </ScrollView>
+      </ChipRow>
       <Gutter>
-        {active.loading && !active.data ? (
+        {active.loading && (!active.data || (stale && !list?.length)) ? (
           <Loading />
         ) : active.error && !active.data ? (
-          <ErrorState message={active.error} onRetry={active.refresh} />
+          <ErrorState message={active.error} status={active.errorStatus} onRetry={active.refresh} />
         ) : !list?.length ? (
-          <EmptyState icon="search-outline" title={tab === 'requests' ? 'No requests found' : 'No plans found'} text="Try a different search or filter." />
+          <EmptyState
+            icon="search-outline"
+            title={tab === 'requests' ? 'No requests found' : 'No plans found'}
+            text={filtered ? 'Try a different search or filter.' : tab === 'requests' ? 'Requests appear here when home owners send a plan to a decorator.' : 'Plans appear here when home owners create them.'}
+            action={filtered ? 'Clear search and filters' : undefined}
+            onAction={() => {
+              setSearch('');
+              setStatus('all');
+              setEventType('all');
+            }}
+          />
         ) : (
-          <>
+          <View style={stale && styles.stale} pointerEvents={stale ? 'none' : 'auto'}>
             <T variant="label" color={colors.muted} style={{ marginBottom: 10 }}>
               {list.length} {tab === 'requests' ? (list.length === 1 ? 'request' : 'requests') : list.length === 1 ? 'plan' : 'plans'}
             </T>
-            {tab === 'requests'
-              ? reqs.data!.items.map((r, i) => (
-                  <Rise key={r.id} index={i}>
-                    <RequestCard request={r} showDecorator onPress={() => router.push(`/decor/request/${r.id}`)} />
-                  </Rise>
-                ))
-              : plans.data!.items.map((p, i) => (
-                  <Rise key={p.id} index={i}>
-                    <PlanCard plan={p} showCustomer onPress={() => router.push(`/decor/${p.id}`)} />
-                  </Rise>
-                ))}
-          </>
+            <CardGrid count={list.length}>
+              {(grid) =>
+                tab === 'requests'
+                  ? reqs.data!.items.map((r, i) => (
+                      <Rise key={r.id} index={i} style={grid && styles.gridItem}>
+                        <RequestCard request={r} showDecorator fill={grid} onPress={() => router.push(`/decor/request/${r.id}`)} />
+                      </Rise>
+                    ))
+                  : plans.data!.items.map((p, i) => (
+                      <Rise key={p.id} index={i} style={grid && styles.gridItem}>
+                        <PlanCard plan={p} showCustomer fill={grid} onPress={() => router.push(`/decor/${p.id}`)} />
+                      </Rise>
+                    ))
+              }
+            </CardGrid>
+          </View>
         )}
       </Gutter>
     </Page>
@@ -247,5 +311,10 @@ const styles = StyleSheet.create({
   stats: { flexDirection: 'row', gap: 10, marginTop: 20 },
   stat: { flex: 1, backgroundColor: colors.surface, borderRadius: radius.lg, borderWidth: 1, borderColor: colors.line, padding: 14 },
   statValue: { fontFamily: fonts.serif, fontSize: 26, lineHeight: 32, color: colors.ink, marginTop: 6 },
+  clear: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surfaceAlt },
   chips: { paddingHorizontal: space.gutter, gap: 8, paddingVertical: 12 },
+  stale: { opacity: 0.45 },
+  chipsWrap: { flexDirection: 'row', flexWrap: 'wrap' },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
+  gridItem: { width: '48.8%' },
 });

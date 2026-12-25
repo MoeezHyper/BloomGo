@@ -48,6 +48,7 @@ export function StatusTimeline({ booking: b }: { booking: Booking }) {
               ) : (
                 !s.done && <T variant="caption">{s.key === 'confirmed' ? (b.open ? 'Waiting for a gardener to accept' : 'Waiting for the gardener') : 'Not yet'}</T>
               )}
+              {s.key === 'completed' && s.done && !!ev?.note && <T variant="caption" color={colors.text} style={{ marginTop: 4, fontStyle: 'italic' }}>“{ev.note}”</T>}
               {isStop && !!(b.cancelReason || b.declineReason) && <T variant="caption" color={colors.text} style={{ marginTop: 4, fontStyle: 'italic' }}>“{b.cancelReason || b.declineReason}”</T>}
             </View>
           </Rise>

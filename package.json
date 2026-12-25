@@ -11,7 +11,10 @@
     "frontend": "npm start --prefix frontend",
     "emulator": "node scripts/dev.js --emulator-only",
     "typecheck": "npm run typecheck --prefix frontend",
-    "reset-db": "npm run reset --prefix backend"
+    "reset-db": "npm run reset --prefix backend",
+    "web": "node scripts/dev.js --web",
+    "web:dev": "npm run web --prefix frontend",
+    "build:web": "npm run build:web --prefix frontend"
   },
   "engines": {
     "node": ">=20.19"

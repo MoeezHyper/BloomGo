@@ -124,6 +124,8 @@ export interface Booking {
   ref: string;
   status: BookingStatus;
   open: boolean;
+  // An open request that every gardener who could take it has passed on.
+  allPassed?: boolean;
   service: { id: string; name: string; icon: IconName; durationHours: number };
   date: string;
   weekday: string;
@@ -145,12 +147,38 @@ export interface Booking {
   customer: Person | null;
   gardener: (Person & { experienceYears: number; rate: number }) | null;
   can: { cancel: boolean; reschedule: boolean; accept: boolean; decline: boolean; start: boolean; complete: boolean };
+  // Gardeners only: false when a request is shown but can't be accepted (e.g. a day off), and why.
+  canAccept?: boolean;
+  acceptBlockedReason?: string;
   createdAt: string;
   updatedAt: string;
 }
 
 export const ACTIVE_STATUSES: BookingStatus[] = ['requested', 'confirmed', 'in_progress'];
 export const isActive = (b: Booking) => ACTIVE_STATUSES.includes(b.status);
+
+// Why a gardener can't accept this request, or null when they can.
+export const acceptBlocked = (b: Booking) => (b.canAccept === false ? b.acceptBlockedReason || 'You can’t accept this visit right now.' : null);
+
+export const lastEvent = (b: Booking, type: string) => [...b.history].reverse().find((h) => h.type === type);
+
+// For the gardener's list: who ended a cancelled or declined visit, and the reason given.
+export function endedNote(b: Booking) {
+  if (b.status === 'declined') return b.declineReason ? `You declined: “${b.declineReason}”` : null;
+  if (b.status !== 'cancelled' || !b.cancelReason) return null;
+  const by = lastEvent(b, 'cancelled');
+  if (by?.byRole === 'system') return b.cancelReason;
+  return `Cancelled by ${by?.byRole === 'admin' ? 'the support team' : by?.byName || 'the home owner'}: “${b.cancelReason}”`;
+}
+
+// Upcoming visits a gardener had accepted that were called off in the last three days.
+export function recentlyCancelled(items: Booking[], now = Date.now()) {
+  return items.filter((b) => {
+    if (b.status !== 'cancelled' || Date.parse(b.startAt) <= now || !lastEvent(b, 'confirmed')) return false;
+    const at = lastEvent(b, 'cancelled')?.at;
+    return !!at && now - Date.parse(at) < 3 * 86400000;
+  });
+}
 
 export const STATUS_META: Record<BookingStatus, { label: string; icon: IconName; bg: string; fg: string }> = {
   requested: { label: 'Requested', icon: 'hourglass-outline', bg: colors.goldSoft, fg: colors.goldText },
@@ -175,7 +203,7 @@ export const SIZE_LABEL: Record<GardenSize, string> = { small: 'Small', medium: 
 
 export const SLOT_REASON: Record<Exclude<SlotReason, null>, string> = {
   past: 'Passed',
-  off: 'Day off',
+  off: 'Not available',
   yours: 'Your visit',
   booked: 'Booked',
   full: 'Fully booked',
@@ -199,6 +227,14 @@ export function dateParts(date: string) {
   const [y, m, d] = date.split('-').map(Number);
   const weekday = WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
   return { y, m, d, weekday, month: MONTHS[m - 1] };
+}
+
+// "8 – 11 AM", "10 AM – 4 PM": the hours a visit takes from a slot's start (as the server words it).
+export function visitRange(start: number, hours: number) {
+  const end = start + hours;
+  const half = (h: number) => (h < 12 ? 'AM' : 'PM');
+  const h12 = (h: number) => h % 12 || 12;
+  return `${h12(start)}${half(start) === half(end) ? '' : ` ${half(start)}`} – ${h12(end)} ${half(end)}`;
 }
 
 // "Sat 20 Dec"

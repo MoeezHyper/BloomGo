@@ -2,14 +2,14 @@ import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useEffect } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Platform, StyleSheet, View } from 'react-native';
 import { useAnimatedStyle, useSharedValue, withDelay, withSequence, withTiming } from 'react-native-reanimated';
 import { InfoRow } from '@/components/bookings/parts';
 import { Gutter, Page } from '@/components/layout';
 import { Animated, EASE_OUT, Rise, useReducedMotion } from '@/components/motion';
 import { Button, Card, ErrorState, Loading, T } from '@/components/ui';
-import { useToast } from '@/context/ToastContext';
 import { useFetch } from '@/hooks/useFetch';
+import { useWide } from '@/hooks/useWide';
 import { Booking, formatPKR, SIZE_LABEL } from '@/lib/bookings';
 import { cityName } from '@/lib/constants';
 import { colors } from '@/theme';
@@ -22,7 +22,8 @@ function SuccessBadge() {
   const tick = useSharedValue(reduced ? 1 : 0);
   const ring = useSharedValue(reduced ? 1 : 0);
   useEffect(() => {
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+    // Browsers block vibration without a fresh tap (e.g. after a reload) and log an error, so phones only.
+    if (Platform.OS !== 'web') Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
     if (reduced) return;
     badge.value = withTiming(1, { duration: 420, easing: EASE_OUT });
     tick.value = withDelay(200, withSequence(withTiming(1.14, { duration: 200, easing: EASE_OUT }), withTiming(1, { duration: 160, easing: EASE_OUT })));
@@ -48,13 +49,11 @@ function SuccessBadge() {
 export default function BookingSuccess() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
-  const toast = useToast();
-  const { data, error, loading, refresh } = useFetch<{ booking: Booking }>(id ? `/bookings/${id}` : null);
+  const { data, error, errorStatus, loading, refresh } = useFetch<{ booking: Booking }>(id ? `/bookings/${id}` : null);
   const b = data?.booking;
-
-  useEffect(() => {
-    toast('Booking request sent');
-  }, [toast]);
+  // Desktop: a centred receipt-width column rather than buttons stretched across the page.
+  const wide = useWide();
+  const column = wide ? { width: '100%' as const, maxWidth: 560, alignSelf: 'center' as const } : null;
 
   return (
     <Page contentStyle={{ paddingTop: 64 }}>
@@ -67,18 +66,18 @@ export default function BookingSuccess() {
         <Rise delay={320}>
           <T variant="body" center color={colors.text} style={{ marginTop: 10, paddingHorizontal: 10 }}>
             {!b
-              ? 'You’ll see the status change in My bookings.'
+              ? 'You’ll see the status change in your garden visits.'
               : b.gardener
-                ? `${b.gardener.name} will confirm shortly. You’ll see the status change in My bookings.`
+                ? `${b.gardener.name} will confirm shortly. You’ll see the status change in your garden visits.`
                 : `We’ve shared your request with gardeners in ${cityName(b.city)}. The first to accept will be assigned.`}
           </T>
         </Rise>
       </Gutter>
-      <Gutter style={{ marginTop: 26 }}>
+      <Gutter style={[{ marginTop: 26 }, column]}>
         {loading && !b ? (
           <Loading variant="rows" count={4} />
         ) : !b ? (
-          <ErrorState message={error ?? 'We couldn’t load the booking.'} onRetry={refresh} />
+          <ErrorState message={error ?? 'We couldn’t load the booking.'} status={errorStatus} thing="booking" onRetry={refresh} />
         ) : (
           <Rise delay={400}>
             <Card padded={false}>
@@ -93,7 +92,7 @@ export default function BookingSuccess() {
         )}
         <Rise delay={480}>
           <Button title="View booking" icon="document-text-outline" onPress={() => (b ? router.replace(`/services/${b.id}`) : router.replace('/services'))} style={{ marginTop: 24 }} />
-          <Button title="Back to my bookings" kind="ghost" onPress={() => (router.canGoBack() ? router.back() : router.replace('/services'))} style={{ marginTop: 6 }} />
+          <Button title="Back to garden visits" kind="ghost" onPress={() => (router.canGoBack() ? router.back() : router.replace('/services'))} style={{ marginTop: 6 }} />
         </Rise>
       </Gutter>
     </Page>

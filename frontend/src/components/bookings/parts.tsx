@@ -1,7 +1,7 @@
 // Small building blocks for the Garden Service Booking screens.
 import { Ionicons } from '@expo/vector-icons';
 import { ReactNode, useEffect, useRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleProp, StyleSheet, Text, useWindowDimensions, View, ViewStyle } from 'react-native';
+import { Modal, Platform, Pressable, ScrollView, StyleProp, StyleSheet, Text, useWindowDimensions, View, ViewStyle } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { interpolateColor, LayoutAnimationConfig, type SharedValue, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { Animated, AnimatedNumber, EASE_OUT, Pop, presets, Rise, Skeleton, useReducedMotion } from '@/components/motion';
@@ -237,9 +237,22 @@ export function CardTitle({ icon, title, right }: { icon: IconName; title: strin
 // Thumbnails that open a full-screen viewer.
 export function PhotoGrid({ photos, size = 92 }: { photos: string[]; size?: number }) {
   const [open, setOpen] = useState<number | null>(null);
-  const { width } = useWindowDimensions();
+  const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  // Browsers: the arrow keys step through the photos while the viewer is open.
+  useEffect(() => {
+    if (Platform.OS !== 'web' || open === null || photos.length < 2) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') setOpen((i) => ((i ?? 0) + (e.key === 'ArrowLeft' ? -1 : 1) + photos.length) % photos.length);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, photos.length]);
   if (!photos.length) return null;
+  // Browsers: one photo at a time, fitted to the window, with arrows (a mouse can't swipe a pager).
+  const web = Platform.OS === 'web';
+  const at = open ?? 0;
+  const go = (d: number) => setOpen((at + d + photos.length) % photos.length);
   return (
     <>
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
@@ -253,17 +266,29 @@ export function PhotoGrid({ photos, size = 92 }: { photos: string[]; size?: numb
       </View>
       <Modal visible={open !== null} transparent animationType="fade" onRequestClose={() => setOpen(null)} statusBarTranslucent>
         <View style={styles.viewer}>
-          <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false} contentOffset={{ x: (open ?? 0) * width, y: 0 }}>
-            {photos.map((p) => (
-              <Pressable key={p} onPress={() => setOpen(null)} style={{ width, justifyContent: 'center' }}>
-                <Img src={p} style={{ width, height: width * 1.2 }} contentFit="contain" />
-              </Pressable>
-            ))}
-          </ScrollView>
-          <IconButton icon="close" onPress={() => setOpen(null)} bg="rgba(255,255,255,0.92)" style={{ position: 'absolute', top: insets.top + 12, right: space.gutter }} />
+          {web ? (
+            <Pressable onPress={() => setOpen(null)} style={{ flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 }} accessibilityLabel="Close photo">
+              <Img src={photos[at]} style={{ width: Math.min(width - 48, 1100), height: height - 140 }} contentFit="contain" accessibilityLabel={`Garden photo ${at + 1} of ${photos.length}`} />
+            </Pressable>
+          ) : (
+            <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false} contentOffset={{ x: (open ?? 0) * width, y: 0 }}>
+              {photos.map((p) => (
+                <Pressable key={p} onPress={() => setOpen(null)} style={{ width, justifyContent: 'center' }}>
+                  <Img src={p} style={{ width, height: width * 1.2 }} contentFit="contain" />
+                </Pressable>
+              ))}
+            </ScrollView>
+          )}
+          <IconButton icon="close" onPress={() => setOpen(null)} bg="rgba(255,255,255,0.92)" style={{ position: 'absolute', top: insets.top + 12, right: space.gutter }} accessibilityLabel="Close" />
+          {web && photos.length > 1 && (
+            <>
+              <IconButton icon="chevron-back" onPress={() => go(-1)} bg="rgba(255,255,255,0.92)" style={[styles.viewerArrow, { left: space.gutter }]} accessibilityLabel="Previous photo" />
+              <IconButton icon="chevron-forward" onPress={() => go(1)} bg="rgba(255,255,255,0.92)" style={[styles.viewerArrow, { right: space.gutter }]} accessibilityLabel="Next photo" />
+            </>
+          )}
           {photos.length > 1 && (
             <View style={[styles.viewerHint, { bottom: insets.bottom + 24 }]}>
-              <T variant="caption" color={colors.onDarkMuted} center>Swipe to see all {photos.length} photos</T>
+              <T variant="caption" color={colors.onDarkMuted} center>{web ? `Photo ${at + 1} of ${photos.length}` : `Swipe to see all ${photos.length} photos`}</T>
             </View>
           )}
         </View>
@@ -302,6 +327,7 @@ const styles = StyleSheet.create({
   infoBorder: { borderBottomWidth: 1, borderBottomColor: colors.line },
   infoIcon: { width: 36, height: 36, borderRadius: 11, backgroundColor: colors.sageSoft, alignItems: 'center', justifyContent: 'center' },
   viewer: { flex: 1, backgroundColor: 'rgba(8,16,11,0.96)', justifyContent: 'center' },
+  viewerArrow: { position: 'absolute', top: '50%', marginTop: -22 },
   viewerHint: { position: 'absolute', alignSelf: 'center', paddingHorizontal: 14, paddingVertical: 7, borderRadius: radius.pill, backgroundColor: 'rgba(0,0,0,0.45)' },
   note: { flexDirection: 'row', gap: 8, padding: 12, borderRadius: radius.md },
 });

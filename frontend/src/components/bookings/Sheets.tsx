@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
-import { Alert, View } from 'react-native';
+import { View } from 'react-native';
 import { Sheet } from '@/components/layout';
 import { Rise } from '@/components/motion';
 import { Button, Chip, Input, T } from '@/components/ui';
 import { api } from '@/lib/api';
 import { Booking, dayLabel } from '@/lib/bookings';
+import { invalidate } from '@/lib/cache';
 import { colors } from '@/theme';
+import { showAlert } from '@/lib/alert';
 import { DateSlotPicker } from './DateSlotPicker';
 import { Note } from './parts';
 
@@ -48,7 +50,7 @@ export function ReasonSheet({
     const r = reason.trim();
     if (r.length < 3) return setError('Please choose or write a short reason.');
     setError(null);
-    Alert.alert(confirmTitle, confirmText, [
+    showAlert(confirmTitle, confirmText, [
       { text: 'Keep it', style: 'cancel' },
       {
         text: action,
@@ -116,6 +118,11 @@ export function RescheduleSheet({ visible, onClose, booking, onDone }: { visible
       const r = await api<{ booking: Booking }>(`/bookings/${booking.id}/reschedule`, { method: 'POST', body: { date, slot } });
       onDone(r.booking);
     } catch (e: any) {
+      // The time was taken (or the booking changed) meanwhile: load the free times again.
+      if (e.status === 409) {
+        setSlot(null);
+        invalidate('/bookings');
+      }
       setError(e.message);
     } finally {
       setBusy(false);
@@ -156,6 +163,57 @@ export function RescheduleSheet({ visible, onClose, booking, onDone }: { visible
         text={`The price is updated for the new day (Monday to Thursday visits are 10% off).${booking.gardener && booking.status === 'confirmed' ? ` ${booking.gardener.name.split(' ')[0]} will be asked to confirm the new time.` : ''}`}
         style={{ marginTop: 14 }}
       />
+    </Sheet>
+  );
+}
+
+// Closes a visit: an optional note for the home owner (what was done, care tips), then done.
+// The note is kept in the booking's activity. 300 characters, as the server allows.
+export function CompleteSheet({ visible, onClose, booking, onDone }: { visible: boolean; onClose: () => void; booking: Booking; onDone: (b: Booking) => void }) {
+  const [note, setNote] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (visible) {
+      setNote('');
+      setError(null);
+    }
+  }, [visible]);
+
+  async function save() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const r = await api<{ booking: Booking }>(`/bookings/${booking.id}/complete`, { method: 'POST', body: { note: note.trim() } });
+      onDone(r.booking);
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Sheet visible={visible} onClose={onClose} title="Complete visit" footer={<Button title="Mark as completed" icon="ribbon-outline" loading={busy} onPress={save} />}>
+      <T variant="body" color={colors.text}>
+        {booking.service.name} for {booking.customer?.name.split(' ')[0] ?? 'the home owner'}. This closes the booking and moves it to your completed visits.
+      </T>
+      <Input
+        label="Note for the home owner (optional)"
+        placeholder="What was done, and any care tips for the coming weeks"
+        value={note}
+        onChangeText={(v) => {
+          setNote(v);
+          if (error) setError(null);
+        }}
+        maxLength={300}
+        multiline
+        error={error}
+        style={{ marginTop: 18 }}
+      />
+      <T variant="caption" style={{ textAlign: 'right', marginTop: 4, fontVariant: ['tabular-nums'] }}>{note.length}/300</T>
     </Sheet>
   );
 }

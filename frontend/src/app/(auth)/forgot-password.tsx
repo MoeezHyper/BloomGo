@@ -17,6 +17,8 @@ export default function ForgotPassword() {
   const [formError, setFormError] = useState<string | null>(null);
 
   async function submit() {
+    if (loading) return;
+    if (!email.trim()) return setError('Enter your email address.');
     if (!EMAIL_RE.test(email.trim())) return setError('Enter a valid email address.');
     setError(null);
     setFormError(null);
@@ -35,7 +37,7 @@ export default function ForgotPassword() {
   return (
     <AuthShell
       title="Reset your password."
-      subtitle="Enter the email you signed up with and we’ll send you a 6-digit code."
+      subtitle={"Enter the email you signed up with and we’ll send you a 6\u2060-\u2060digit code."}
       footer={<AuthPrompt prompt="Remembered it?" action="Sign in" onPress={() => (router.canGoBack() ? router.back() : router.replace('/login'))} />}
     >
       <Input
@@ -48,6 +50,7 @@ export default function ForgotPassword() {
           if (error) setError(null);
         }}
         error={error}
+        maxLength={120}
         autoCapitalize="none"
         autoCorrect={false}
         keyboardType="email-address"

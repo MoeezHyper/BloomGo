@@ -1,10 +1,10 @@
 // Small pieces shared by the sign-in, sign-up and recovery screens.
 import { Ionicons } from '@expo/vector-icons';
-import { ReactNode, useEffect } from 'react';
+import { ReactNode, useEffect, useState } from 'react';
 import { Pressable, StyleProp, StyleSheet, Text, View, ViewStyle } from 'react-native';
 import { useAnimatedStyle, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import { BrandMark } from '@/components/BrandMark';
-import { Animated, EASE_OUT, Rise, useReducedMotion } from '@/components/motion';
+import { Animated, EASE_OUT, Rise, useReducedMotion, webLinkKeys } from '@/components/motion';
 import { colors, fonts, motion, space } from '@/theme';
 
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -66,9 +66,29 @@ export function FormError({ message, style }: { message?: string | null; style?:
 }
 
 export function TextLink({ label, onPress, muted, disabled }: { label: string; onPress: () => void; muted?: boolean; disabled?: boolean }) {
+  const [hovered, setHovered] = useState(false);
   return (
-    <Pressable onPress={onPress} disabled={disabled} hitSlop={12} accessibilityRole="link" style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}>
-      <Text style={[styles.link, muted && { color: colors.muted, fontFamily: fonts.medium }, disabled && { color: colors.faint }]}>{label}</Text>
+    <Pressable
+      onPress={onPress}
+      disabled={disabled}
+      hitSlop={12}
+      accessibilityRole="link"
+      accessibilityState={{ disabled: !!disabled }}
+      {...webLinkKeys(onPress, disabled)}
+      onHoverIn={() => setHovered(true)}
+      onHoverOut={() => setHovered(false)}
+      style={({ pressed }) => ({ opacity: pressed ? 0.6 : 1 })}
+    >
+      <Text
+        style={[
+          styles.link,
+          muted && { color: colors.muted, fontFamily: fonts.medium },
+          hovered && !disabled && { textDecorationLine: 'underline' },
+          disabled && { color: colors.faint },
+        ]}
+      >
+        {label}
+      </Text>
     </Pressable>
   );
 }

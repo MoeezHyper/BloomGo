@@ -59,7 +59,7 @@ function permissions(o, user) {
   if (advance === 'out_for_delivery' && today < o.delivery.date) advanceNote = `It can go out for delivery on ${G.dayLabel(o.delivery.date)}.`;
   let lockNote = null;
   if (isOwner && overdue) lockNote = 'This delivery is overdue. Choose a new date, or contact the florist.';
-  else if (isOwner && !final && !editable) lockNote = today >= o.delivery.date ? 'Changes close the day before delivery.' : 'The florist is already on the way.';
+  else if (isOwner && !final && !editable) lockNote = o.status === 'out_for_delivery' ? 'The florist is already on the way.' : 'Changes close the day before delivery.';
   return {
     cancel: (isOwner && o.status === 'placed') || (user.role === 'admin' && !final),
     reschedule: editable || (isOwner && overdue),
@@ -112,9 +112,21 @@ async function loadOrder(req, res) {
   return o;
 }
 
+// Saves a change to an order only if nobody else has changed it since it was read, in one database
+// step, so two people acting at the same moment can't both succeed. Sends 409 to the one who was late.
+async function applyChange(req, res, o, set, event) {
+  const update = { $set: set, $inc: { __v: 1 } };
+  if (event) update.$push = { timeline: { status: event, at: new Date(), by: req.user.name } };
+  const saved = await withPeople(GiftOrder.findOneAndUpdate({ _id: o._id, status: o.status, __v: o.__v ?? null }, update, { returnDocument: 'after', runValidators: true }));
+  if (!saved) return bad(res, 'This order has just changed. Please check it and try again.', 409);
+  res.json({ order: present(saved, req.user) });
+}
+
+const servedBy = (city) => ({ role: 'decorator', status: 'active', 'professional.serviceAreas': city });
+
 // The active decorator covering the city with the fewest open orders.
 async function pickFlorist(city) {
-  const florists = await User.find({ role: 'decorator', status: 'active', 'professional.serviceAreas': city }).select('_id name');
+  const florists = await User.find(servedBy(city)).select('_id name');
   if (!florists.length) return null;
   const loads = await GiftOrder.aggregate([
     { $match: { florist: { $in: florists.map((f) => f._id) }, status: { $in: OPEN } } },
@@ -170,15 +182,16 @@ router.get('/templates/:slug', (req, res) => {
   res.json({ template: t });
 });
 
-// Live price: { design, city?, addOns?, card? } -> { quote }.
-router.post('/quote', (req, res) => {
+// Live price: { design, city?, addOns?, card? } -> { quote, hasFlorist } (hasFlorist: null without a city).
+router.post('/quote', async (req, res) => {
   const { design, error } = G.normaliseDesign(req.body?.design);
   if (error) return bad(res, error);
   const city = req.body?.city;
   if (city !== undefined && city !== null && city !== '' && !cityById(city)) return bad(res, 'Choose a delivery city from the list.');
   const a = G.addOnsProblem(req.body?.addOns, !!req.body?.card);
   if (a.error) return bad(res, a.error);
-  res.json({ quote: G.priceDesign(design, { city: city || null, addOns: a.addOns }) });
+  const hasFlorist = city ? !!(await User.exists(servedBy(city))) : null;
+  res.json({ quote: G.priceDesign(design, { city: city || null, addOns: a.addOns }), hasFlorist });
 });
 
 // ---------- Saved designs (home owners) ----------
@@ -211,6 +224,9 @@ function designProblem(body) {
 router.post('/designs', requireRole('customer'), async (req, res) => {
   const { name, design, error } = designProblem(req.body);
   if (error) return bad(res, error);
+  // Saving the same bouquet under the same name again gives back the one already saved.
+  const same = (await GiftDesign.find({ owner: req.user._id, name })).find((x) => G.sameDesign(x.design, design));
+  if (same) return res.json({ design: presentDesign(same), existing: true });
   if ((await GiftDesign.countDocuments({ owner: req.user._id })) >= MAX_DESIGNS) {
     return bad(res, `You can keep up to ${MAX_DESIGNS} saved designs. Delete one to save another.`);
   }
@@ -222,7 +238,7 @@ router.patch('/designs/:id', requireRole('customer'), async (req, res) => {
   if (!mongoose.isValidObjectId(req.params.id)) return bad(res, 'Design not found.', 404);
   const { name, design, error } = designProblem(req.body);
   if (error) return bad(res, error);
-  const d = await GiftDesign.findOneAndUpdate({ _id: req.params.id, owner: req.user._id }, { name, design }, { new: true, runValidators: true });
+  const d = await GiftDesign.findOneAndUpdate({ _id: req.params.id, owner: req.user._id }, { name, design }, { returnDocument: 'after', runValidators: true });
   if (!d) return bad(res, 'Design not found.', 404);
   res.json({ design: presentDesign(d) });
 });
@@ -290,6 +306,16 @@ router.get('/orders/:id', orderRoles, async (req, res) => {
 
 router.post('/orders', requireRole('customer'), async (req, res) => {
   const body = req.body || {};
+  // The app sends the same requestKey when it retries, and gets the order it already placed.
+  if (body.requestKey !== undefined && !/^[\w-]{8,80}$/.test(body.requestKey)) return bad(res, 'The order could not be read. Please try again.');
+  const requestKey = body.requestKey ? `${req.user._id}:${body.requestKey}` : undefined;
+  const placedBefore = async () => {
+    const first = requestKey && (await withPeople(GiftOrder.findOne({ requestKey })));
+    if (first) res.json({ order: present(first, req.user), repeated: true });
+    return !!first;
+  };
+  if (await placedBefore()) return;
+
   const d = G.normaliseDesign(body.design);
   if (d.error) return bad(res, d.error);
   const c = G.normaliseCard(body.card);
@@ -319,8 +345,9 @@ router.post('/orders', requireRole('customer'), async (req, res) => {
 
   const price = G.priceDesign(d.design, { city: ad.address.city, addOns: a.addOns });
   const florist = await pickFlorist(ad.address.city);
-  const o = await GiftOrder.create({
+  const doc = {
     code: await newCode(),
+    requestKey,
     customer: req.user._id,
     florist,
     template,
@@ -335,7 +362,15 @@ router.post('/orders', requireRole('customer'), async (req, res) => {
     price,
     status: 'placed',
     timeline: [{ status: 'placed', at: new Date(), by: req.user.name }],
-  });
+  };
+  let o;
+  try {
+    o = await GiftOrder.create(doc);
+  } catch (e) {
+    // Two copies of the same request arrived together: the other one was saved first.
+    if (e?.code === 11000 && e.keyPattern?.requestKey && (await placedBefore())) return;
+    throw e;
+  }
   await o.populate([
     { path: 'customer', select: 'name phone' },
     { path: 'florist', select: 'name phone' },
@@ -353,9 +388,7 @@ router.patch('/orders/:id/schedule', requireRole('customer'), async (req, res) =
   const when = G.deliveryProblem(req.body);
   if (when) return bad(res, when);
   if (req.body.date === o.delivery.date && req.body.window === o.delivery.window) return bad(res, 'That is already the delivery slot.');
-  o.delivery = { date: req.body.date, window: req.body.window };
-  await o.save();
-  res.json({ order: present(o, req.user) });
+  await applyChange(req, res, o, { delivery: { date: req.body.date, window: req.body.window } });
 });
 
 // Home owner: add, edit or remove the greeting card (until the day before delivery).
@@ -368,9 +401,7 @@ router.patch('/orders/:id/card', requireRole('customer'), async (req, res) => {
   const c = G.normaliseCard(req.body?.card);
   if (c.error) return bad(res, c.error);
   if (!c.card && o.addOns.includes('premium-card')) return bad(res, 'This order includes a premium card, so it needs a message.');
-  o.card = c.card;
-  await o.save();
-  res.json({ order: present(o, req.user) });
+  await applyChange(req, res, o, { card: c.card });
 });
 
 // Home owner (before preparation starts) or admin (any open order).
@@ -379,11 +410,7 @@ router.post('/orders/:id/cancel', requireRole('customer', 'admin'), async (req, 
   if (!o) return;
   if (FINAL.includes(o.status)) return bad(res, `This order is already ${STATUS_LABEL[o.status]}.`);
   if (!permissions(o, req.user).cancel) return bad(res, 'The florist has started preparing this order, so it can no longer be cancelled.');
-  o.status = 'cancelled';
-  o.cancelReason = trimStr(req.body?.reason, 200);
-  o.timeline.push({ status: 'cancelled', at: new Date(), by: req.user.name });
-  await o.save();
-  res.json({ order: present(o, req.user) });
+  await applyChange(req, res, o, { status: 'cancelled', cancelReason: trimStr(req.body?.reason, 200) }, 'cancelled');
 });
 
 // Florist (decorator) or admin: move the order one step forward.
@@ -397,12 +424,9 @@ router.post('/orders/:id/status', requireRole('decorator', 'admin'), async (req,
   if (next === 'out_for_delivery' && G.todayPK() < o.delivery.date) {
     return bad(res, `This order is due on ${G.dayLabel(o.delivery.date)}. It can go out for delivery on that day.`);
   }
-  if (!o.florist && req.user.role === 'decorator') o.florist = req.user._id;
-  o.status = next;
-  o.timeline.push({ status: next, at: new Date(), by: req.user.name });
-  await o.save();
-  await o.populate('florist', 'name phone');
-  res.json({ order: present(o, req.user) });
+  const set = { status: next };
+  if (!o.florist && req.user.role === 'decorator') set.florist = req.user._id;
+  await applyChange(req, res, o, set, next);
 });
 
 module.exports = router;

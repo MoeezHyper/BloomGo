@@ -23,8 +23,27 @@ const RESULT_TTL_MS = 5 * 60 * 1000;
 // Finished sign-ins waiting for the app to collect them, keyed by the app's random state. Single use.
 const results = new Map();
 
-// Only hand control back to the app itself (Expo Go or the installed app's scheme).
-const allowedReturn = (url) => /^(exp|exps|smarthomegardening):\/\//.test(String(url || ''));
+// Only hand control back to the app itself: Expo Go or the installed app's scheme, or the
+// web app's /google-auth page. A web return must be on this machine (localhost) or on the
+// same host as this API (the built web app is served from here; the dev server runs on
+// another port of the same host), so the sign-in can't be bounced to someone else's site.
+// `req` is absent when re-checking a return address we signed ourselves in /start.
+const APP_SCHEME_RE = /^(exp|exps|smarthomegardening):\/\//;
+const LOOPBACK = new Set(['localhost', '127.0.0.1', '[::1]']);
+function allowedReturn(url, req) {
+  const raw = String(url || '');
+  if (APP_SCHEME_RE.test(raw)) return true;
+  let u;
+  try {
+    u = new URL(raw);
+  } catch {
+    return false;
+  }
+  if ((u.protocol !== 'http:' && u.protocol !== 'https:') || u.pathname !== '/google-auth' || u.username || u.password) return false;
+  if (!req) return true;
+  return LOOPBACK.has(u.hostname) || u.hostname === req.hostname;
+}
+const isWebReturn = (url) => /^https?:$/.test(url.protocol);
 
 const sign = (data) => crypto.createHmac('sha256', STATE_KEY).update(data).digest('base64url');
 function packState(redirect, appState) {
@@ -65,7 +84,8 @@ function backToApp(req, res, st, result) {
   const url = new URL(st.r);
   url.searchParams.set('state', st.s);
   if (result.error) url.searchParams.set('error', result.error);
-  const href = esc(/Android/i.test(req.get('user-agent') || '') ? androidIntent(url) : url.toString());
+  // The intent:// form is only for app schemes; a web return is an ordinary link on every browser.
+  const href = esc(!isWebReturn(url) && /Android/i.test(req.get('user-agent') || '') ? androidIntent(url) : url.toString());
   const failed = !!result.error;
   const why = result.error === 'suspended' ? 'This account has been suspended. Contact support.' : 'Google sign-in didn’t finish.';
   res.send(
@@ -110,7 +130,7 @@ router.post('/begin', (_req, res) => res.json({ state: crypto.randomBytes(24).to
 
 router.get('/start', (req, res) => {
   const { redirect, state = '' } = req.query;
-  if (!allowedReturn(redirect)) return res.status(400).send(page('Invalid request', '<h1>Invalid request</h1><p>Unknown return address.</p>'));
+  if (!allowedReturn(redirect, req)) return res.status(400).send(page('Invalid request', '<h1>Invalid request</h1><p>Unknown return address.</p>'));
   const packed = packState(redirect, String(state).slice(0, 100));
 
   if (localMode) {

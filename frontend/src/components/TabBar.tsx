@@ -5,8 +5,9 @@ import { useEffect } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { FadeIn, interpolateColor, useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Animated, EASE_OUT, useReducedMotion } from '@/components/motion';
+import { Animated, EASE_OUT, useReducedMotion, webAria } from '@/components/motion';
 import { useKeyboardVisible } from '@/hooks/useKeyboardVisible';
+import { useWide } from '@/hooks/useWide';
 import { colors, fonts, shadow } from '@/theme';
 
 type IconName = keyof typeof Ionicons.glyphMap;
@@ -39,6 +40,7 @@ function TabItem({ focused, label, icons, onPress }: { focused: boolean; label: 
         accessibilityRole="tab"
         accessibilityLabel={label}
         accessibilityState={{ selected: focused }}
+        {...webAria('tab', { selected: focused })}
       >
         <Animated.View style={[styles.pill, pill]}>
           {/* Inactive icons use muted (6:1 on white) so every tab is easy to find. */}
@@ -59,7 +61,9 @@ export function makeTabBar(icons: TabIcons) {
   return function TabBar({ state, descriptors, emitter, navigateToTab }: BottomTabBarProps) {
     const insets = useSafeAreaInsets();
     const keyboard = useKeyboardVisible();
-    if (keyboard) return null;
+    // Wide browser windows navigate with the sidebar (components/WebShell).
+    const wide = useWide();
+    if (keyboard || wide) return null;
     return (
       <View style={[styles.wrap, { bottom: Math.max(insets.bottom, 12) + 4 }]} pointerEvents="box-none">
         <View style={styles.bar} accessibilityRole="tablist">

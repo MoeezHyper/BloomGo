@@ -1,5 +1,6 @@
 import type { Ionicons } from '@expo/vector-icons';
 import { useEffect, useState } from 'react';
+import { Linking } from 'react-native';
 import { colors } from '@/theme';
 import { api } from './api';
 
@@ -171,10 +172,14 @@ export interface DecorRequest {
   message: string;
   quote: { amount: number; note: string } | null;
   declineReason: string;
+  // Who cancelled it and why; empty for requests cancelled before reasons were kept.
+  cancelReason?: string;
   respondedAt: string | null;
   closedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  // When the home owner edited the plan after sending it (null when unchanged).
+  planChangedAt?: string | null;
   customer: Person | null;
   decorator: Person | null;
   plan?: PlanSummary | Plan;
@@ -231,7 +236,27 @@ export function pkrShort(n: number) {
   return pkr(n);
 }
 
+// Opens the phone or mail app. `toast` says so when the device has none.
+export const callPhone = (phone: string, toast: (m: string, kind?: 'error') => void) =>
+  Linking.openURL(`tel:${phone.replace(/\s/g, '')}`).catch(() => toast('Calling isn’t available on this device.', 'error'));
+export const sendEmail = (email: string, toast: (m: string, kind?: 'error') => void) =>
+  Linking.openURL(`mailto:${email}`).catch(() => toast('Email isn’t available on this device.', 'error'));
+
+// "a nikah", "an engagement".
+export const aOr = (word: string) => `${/^[aeiou]/i.test(word) ? 'an' : 'a'} ${word}`;
+
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+// A page opened straight from its web address (or reloaded) has nothing behind it to go back to,
+// so fall back to the screen the user would have come from.
+export function backOr(router: { canGoBack: () => boolean; back: () => void; replace: (href: any) => void }, fallback: string) {
+  if (router.canGoBack()) router.back();
+  else router.replace(fallback);
+}
+
+// The server's wording for a plan or request that doesn't exist (or isn't the viewer's): show a
+// "not found" state for it rather than offering to try again.
+export const isNotFound = (message?: string | null) => !!message && /could not be found|not found/i.test(message);
+
 export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 export const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
@@ -278,6 +303,7 @@ export function timeAgo(iso: string) {
   return days === 1 ? 'yesterday' : `${days} days ago`;
 }
 
+// label: for decorators, customerLabel: for home owners. The admin sees statusLabel(…, 'admin').
 export const STATUS_META: Record<RequestStatus, { label: string; customerLabel: string; icon: IconName; bg: string; fg: string }> = {
   pending: { label: 'New request', customerLabel: 'Awaiting reply', icon: 'time-outline', bg: colors.goldSoft, fg: colors.goldText },
   accepted: { label: 'Quoted', customerLabel: 'Quote received', icon: 'pricetag-outline', bg: colors.sage, fg: colors.forest },
@@ -285,6 +311,20 @@ export const STATUS_META: Record<RequestStatus, { label: string; customerLabel: 
   cancelled: { label: 'Cancelled', customerLabel: 'Cancelled', icon: 'remove-circle-outline', bg: colors.surfaceAlt, fg: colors.muted },
   completed: { label: 'Completed', customerLabel: 'Completed', icon: 'checkmark-done-outline', bg: colors.forest, fg: colors.white },
 };
+
+// Set by the server when the home owner cancels.
+const CANCELLED_BY_OWNER = 'Cancelled by the home owner';
+// With a quote it was a booking by then, as on the button that cancels it.
+export const cancelNote = (r: DecorRequest, viewer: StatusViewer) =>
+  r.status !== 'cancelled' || !r.cancelReason ? '' : viewer === 'customer' && r.cancelReason === CANCELLED_BY_OWNER ? `You cancelled this ${r.quote ? 'booking' : 'request'}.` : r.cancelReason;
+
+export type StatusViewer = 'customer' | 'decorator' | 'admin';
+export function statusLabel(status: RequestStatus, viewer: StatusViewer) {
+  const m = STATUS_META[status];
+  // Neutral words for the admin, who neither sent the request nor received the quote.
+  if (viewer === 'admin') return status === 'pending' ? m.customerLabel : m.label;
+  return viewer === 'customer' ? m.customerLabel : m.label;
+}
 
 // ---------- Wizard helpers ----------
 export interface Draft {
@@ -346,6 +386,12 @@ export function defaultChoices(cat: Catalog, eventType: string, guests: number, 
     .filter((c): c is Choice => !!c);
 }
 
+// The name the server gives a plan saved without one ("Nikah · 15 Jan").
+export function autoTitle(eventLabel: string, date: string) {
+  const d = new Date(date);
+  return `${eventLabel} · ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+}
+
 export function planToDraft(p: Plan): Draft {
   return {
     eventType: p.eventType,
@@ -358,8 +404,10 @@ export function planToDraft(p: Plan): Draft {
     budget: p.budget,
     themeId: p.themeId,
     elements: p.elements.map(({ key, option, qty }) => ({ key, option, qty })),
-    title: p.title,
+    // An automatic name is left empty, so it follows a new event or date when saved again.
+    title: p.title === autoTitle(p.eventLabel, p.date) ? '' : p.title,
     notes: p.notes,
+
   };
 }
 

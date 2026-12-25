@@ -69,7 +69,7 @@ export function CodeInput({
 
 const styles = StyleSheet.create({
   row: { flexDirection: 'row', gap: space.sm },
-  box: { flex: 1, height: 56, borderRadius: 12, borderWidth: 1.2, borderColor: colors.lineStrong, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+  box: { flex: 1, height: 56, borderRadius: 12, borderWidth: 1.2, borderColor: colors.inputBorder, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
   boxFilled: { borderColor: colors.forestSoft },
   boxActive: { borderColor: colors.forest, borderWidth: 1.5 },
   boxError: { borderColor: colors.danger },

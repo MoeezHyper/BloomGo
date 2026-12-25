@@ -1,19 +1,22 @@
 // The steps of the ceremony decor planner wizard.
 import { Ionicons } from '@expo/vector-icons';
-import { ReactNode } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { ReactNode, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native';
 import { Pop, Rise } from '@/components/motion';
 import { CityField, OptionCard } from '@/components/pickers';
 import { Button, Card, EmptyState, ErrorState, Input, Loading, Pill, T, Tap } from '@/components/ui';
+import { useWide } from '@/hooks/useWide';
 import { cityName } from '@/lib/constants';
 import {
+  aOr,
+  autoTitle,
   Catalog,
   Choice,
   DecorElement,
   Draft,
+  ElementOption,
   Estimate,
   formatDateTime,
-  MONTHS,
   num,
   optionsFor,
   pkr,
@@ -23,8 +26,15 @@ import {
   ThemeSuggestion,
 } from '@/lib/decor';
 import { colors, fonts, radius } from '@/theme';
-import { BudgetStatus, CostBreakdown, ElementList, FlowerQuantities, InfoRow, PaletteStrip, QtyStepper, ScoreBadge, SectionCard } from './bits';
+import { BudgetStatus, CostBreakdown, ElementList, FlowerQuantities, flowerTotal, InfoRow, PaletteStrip, QtyStepper, ScoreBadge, SectionCard } from './bits';
 import { BudgetPresets, budgetPresets, BudgetSlider, DateTimeField } from './fields';
+
+const WEB = Platform.OS === 'web';
+// Keeps only the digits, and ignores a change that would make the number too long.
+const digitsUpTo = (t: string, max: number, set: (s: string) => void) => {
+  const d = t.replace(/[^0-9]/g, '');
+  if (d.length <= max) set(d);
+};
 
 type Errors = Partial<Record<'eventType' | 'date' | 'guests' | 'area' | 'budget' | 'themeId' | 'elements' | 'title', string>>;
 
@@ -49,14 +59,17 @@ function Field({ label, hint, children, style }: { label: string; hint?: string;
 
 // ---------- 1. Event type ----------
 export function EventStep({ catalog, value, onChange, error }: { catalog: Catalog; value: string; onChange: (id: string) => void; error?: string }) {
+  const wide = useWide();
   return (
     <View>
       <StepIntro title="What are you celebrating?" text="We’ll suggest themes, flowers and decor that suit the occasion." />
+      {/* Desktop: two columns, so all seven occasions fit on one screen. */}
+      <View style={wide && styles.grid}>
       {catalog.eventTypes.map((e, i) => {
         const active = e.id === value;
         return (
-          <Rise key={e.id} index={i}>
-            <Tap onPress={() => onChange(e.id)} scaleTo={0.98} style={[styles.eventRow, active && styles.activeCard]} accessibilityState={{ selected: active }}>
+          <Rise key={e.id} index={i} style={wide && styles.gridItem}>
+            <Tap onPress={() => onChange(e.id)} scaleTo={0.98} hover={active ? 'none' : 'lift'} accessibilityRole="radio" style={[styles.eventRow, active && styles.activeCard, wide && styles.fill]} accessibilityState={{ selected: active }}>
               <View style={[styles.eventIcon, { backgroundColor: active ? colors.forest : colors.blush }]}>
                 <Ionicons name={e.icon} size={20} color={active ? colors.white : colors.forest} />
               </View>
@@ -71,6 +84,7 @@ export function EventStep({ catalog, value, onChange, error }: { catalog: Catalo
           </Rise>
         );
       })}
+      </View>
       {!!error && <T variant="caption" color={colors.danger}>{error}</T>}
     </View>
   );
@@ -100,37 +114,42 @@ export function DetailsStep({
   const venue = catalog.venueTypes.find((v) => v.id === draft.venueType);
   const guests = Number(guestsText) || 0;
   const suggested = guests >= 10 ? suggestArea(guests, venue) : 0;
+  const wide = useWide();
   return (
     <View>
       <StepIntro title="Venue, guests and budget" text={`Tell us about your ${ev.label.toLowerCase()} so we can size the decor.`} />
-      <DateTimeField value={draft.date} onChange={(v) => set('date', v)} error={errors.date} />
-      <CityField value={draft.city} onChange={(v) => set('city', v)} style={{ marginTop: 18 }} />
+      <View style={wide && { flexDirection: 'row', gap: 12 }}>
+        <DateTimeField value={draft.date} onChange={(v) => set('date', v)} error={errors.date} style={wide && { flex: 1 }} />
+        <CityField value={draft.city} onChange={(v) => set('city', v)} style={wide ? { flex: 1 } : { marginTop: 18 }} />
+      </View>
 
       <Field label="Venue type">
         <View style={styles.grid2}>
           {catalog.venueTypes.map((v) => (
-            <OptionCard key={v.id} icon={v.icon} title={v.label} hint={`~${v.sqFtPerGuest} sq ft a guest`} active={draft.venueType === v.id} onPress={() => set('venueType', v.id)} style={{ flex: 0, width: '48%', minHeight: 0 }} />
+            <OptionCard key={v.id} icon={v.icon} title={v.label} hint={`~${v.sqFtPerGuest} sq ft a guest`} active={draft.venueType === v.id} onPress={() => set('venueType', v.id)} style={[styles.venueCard, wide && { width: '23.5%' }]} />
           ))}
         </View>
         <Input label="Venue name or address (optional)" icon="location-outline" placeholder="e.g. Family lawn, F-7/2" value={draft.venueName} onChangeText={(t) => set('venueName', t)} style={{ marginTop: 14 }} maxLength={120} />
       </Field>
 
       <Field label="Guests and space">
+        {/* A browser can paste "1,500" into a field; maxLength would cut it to "1,50" before the comma is
+            removed, so on web the length is checked after cleaning instead. */}
         <View style={{ flexDirection: 'row', gap: 12 }}>
-          <Input label="Guests" icon="people-outline" keyboardType="number-pad" value={guestsText} onChangeText={(t) => setGuestsText(t.replace(/[^0-9]/g, ''))} error={errors.guests} style={{ flex: 1 }} maxLength={4} placeholder="150" />
-          <Input label="Area (sq ft)" icon="resize-outline" keyboardType="number-pad" value={areaText} onChangeText={(t) => setAreaText(t.replace(/[^0-9]/g, ''))} error={errors.area} style={{ flex: 1 }} maxLength={6} placeholder="2000" />
+          <Input label="Guests" icon="people-outline" keyboardType="number-pad" value={guestsText} onChangeText={(t) => digitsUpTo(t, 4, setGuestsText)} error={errors.guests} style={{ flex: 1 }} maxLength={WEB ? undefined : 4} placeholder="150" />
+          <Input label="Area (sq ft)" icon="resize-outline" keyboardType="number-pad" value={areaText} onChangeText={(t) => digitsUpTo(t, 6, setAreaText)} error={errors.area} style={{ flex: 1 }} maxLength={WEB ? undefined : 6} placeholder="2000" />
         </View>
         {suggested > 0 && String(suggested) !== areaText && (
-          <Tap onPress={() => setAreaText(String(suggested))} style={styles.hint} scaleTo={0.98}>
+          <Tap onPress={() => setAreaText(String(suggested))} style={styles.hint} scaleTo={0.98} accessibilityRole="button">
             <Ionicons name="bulb-outline" size={17} color={colors.forest} />
             <T variant="caption" color={colors.forest} style={{ flex: 1 }}>
-              About {num(suggested)} sq ft suits {num(guests)} guests in {venue ? `${/^[aeiou]/i.test(venue.label) ? 'an' : 'a'} ${venue.label.toLowerCase()}` : 'this venue'}. Tap to use it.
+              About {num(suggested)} sq ft suits {num(guests)} guests in {venue ? aOr(venue.label.toLowerCase()) : 'this venue'}. Tap to use it.
             </T>
           </Tap>
         )}
       </Field>
 
-      <Field label="Decor budget" hint={`Typical for ${/^[aeiou]/i.test(ev.label) ? 'an' : 'a'} ${ev.label.toLowerCase()}: ${pkr(ev.budget.min)} to ${pkr(ev.budget.max)}`}>
+      <Field label="Decor budget" hint={`Typical for ${aOr(ev.label.toLowerCase())}: ${pkr(ev.budget.min)} to ${pkr(ev.budget.max)}`}>
         <Card>
           <Text style={styles.budget} accessibilityLiveRegion="polite">{pkr(draft.budget)}</Text>
           {guests >= 10 && <T variant="caption" center>About {pkr(draft.budget / guests)} per guest</T>}
@@ -140,17 +159,45 @@ export function DetailsStep({
           <View style={{ marginTop: 12 }}>
             <BudgetPresets presets={budgetPresets(ev.budget.min, ev.budget.max, ev.budget.default)} value={draft.budget} onChange={(v) => set('budget', v)} />
           </View>
+          <BudgetInput value={draft.budget} min={ev.budget.min} max={ev.budget.max} onChange={(v) => set('budget', v)} style={[{ marginTop: 16 }, wide && { width: 280 }]} />
         </Card>
-        {!!errors.budget && <T variant="caption" color={colors.danger} style={{ marginTop: 6 }}>{errors.budget}</T>}
+        {!!errors.budget && !draft.budget && <T variant="caption" color={colors.danger} style={{ marginTop: 6 }}>{errors.budget}</T>}
       </Field>
     </View>
   );
 }
 
-// ---------- 3. Themes ----------
-export function ThemeCard({ theme, active, onPress }: { theme: ThemeSuggestion; active: boolean; onPress: () => void }) {
+// Type an exact amount (digits only; a pasted "Rs 2,50,000" becomes 250000). Follows the slider and presets.
+function BudgetInput({ value, min, max, onChange, style }: { value: number; min: number; max: number; onChange: (v: number) => void; style?: object }) {
+  const [text, setText] = useState(value ? String(value) : '');
+  useEffect(() => {
+    setText((t) => (Number(t) === value ? t : value ? String(value) : ''));
+  }, [value]);
+  const out = !!text && (value < min || value > max);
   return (
-    <Tap onPress={onPress} scaleTo={0.985} style={[styles.themeCard, active && styles.activeCard]} accessibilityState={{ selected: active }}>
+    <Input
+      label="Or type an exact amount (Rs)"
+      icon="cash-outline"
+      keyboardType="number-pad"
+      value={text}
+      placeholder={String(min)}
+      maxLength={WEB ? undefined : 8}
+      onChangeText={(t) => {
+        const d = t.replace(/[^0-9]/g, '').replace(/^0+(?=\d)/, '');
+        if (d.length > 8) return;
+        setText(d);
+        onChange(Number(d) || 0);
+      }}
+      error={out ? `Choose between ${pkr(min)} and ${pkr(max)}.` : null}
+      style={style}
+    />
+  );
+}
+
+// ---------- 3. Themes ----------
+export function ThemeCard({ theme, active, onPress, fill }: { theme: ThemeSuggestion; active: boolean; onPress: () => void; fill?: boolean }) {
+  return (
+    <Tap onPress={onPress} scaleTo={0.985} hover={active ? 'none' : 'lift'} accessibilityRole="radio" style={[styles.themeCard, active && styles.activeCard, fill && styles.fill]} accessibilityState={{ selected: active }}>
       <PaletteStrip colors={theme.palette} height={14} />
       <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 12, marginTop: 14 }}>
         <View style={{ flex: 1 }}>
@@ -213,6 +260,7 @@ export function ThemeStep({
   onChange: (id: string) => void;
   errorText?: string;
 }) {
+  const wide = useWide();
   return (
     <View>
       <StepIntro
@@ -236,11 +284,13 @@ export function ThemeStep({
               <T variant="caption">Cold-stored or imported</T>
             </View>
           </View>
-          {result?.themes.map((t, i) => (
-            <Rise key={t.id} index={i}>
-              <ThemeCard theme={t} active={t.id === value} onPress={() => onChange(t.id)} />
-            </Rise>
-          ))}
+          <View style={wide ? [styles.grid, { rowGap: 14 }] : { gap: 14 }}>
+            {result?.themes.map((t, i) => (
+              <Rise key={t.id} index={i} style={wide && styles.gridItem}>
+                <ThemeCard theme={t} active={t.id === value} onPress={() => onChange(t.id)} fill={wide} />
+              </Rise>
+            ))}
+          </View>
         </View>
       )}
     </View>
@@ -248,19 +298,23 @@ export function ThemeStep({
 }
 
 // ---------- 4. Stage, entrance and decor ----------
-function ElementCard({ el, eventType, choice, guests, area, onChange }: { el: DecorElement; eventType: string; choice?: Choice; guests: number; area: number; onChange: (c: Choice | null) => void }) {
+function ElementCard({ el, eventType, preferred, choice, guests, area, onChange }: { el: DecorElement; eventType: string; preferred?: string; choice?: Choice; guests: number; area: number; onChange: (c: Choice | null) => void }) {
   const on = !!choice;
   // Only the styles offered for this event (the Mehndi swing is for a mehndi only).
   const options = optionsFor(el, eventType);
   const opt = options.find((o) => o.id === choice?.option);
   const suggested = suggestQty(el, opt, guests, area);
   const countable = el.max > el.min;
-  const first = options[0];
+  // Turned on: the style suggested for this event, else the cheapest. Turned off and on again: as it was.
+  const first = options.find((o) => o.id === preferred) ?? options.reduce<ElementOption | undefined>((a, b) => (a && a.price <= b.price ? a : b), undefined);
+  const last = useRef(choice);
+  if (choice) last.current = choice;
+  const wide = useWide();
   if (!first) return null;
   return (
     <Card style={[{ marginBottom: 12 }, on && { borderColor: colors.forest }]}>
       <Tap
-        onPress={() => onChange(on ? null : { key: el.key, option: first.id, qty: suggestQty(el, first, guests, area) })}
+        onPress={() => onChange(on ? null : last.current ?? { key: el.key, option: first.id, qty: suggestQty(el, first, guests, area) })}
         style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}
         scaleTo={0.99}
         accessibilityRole="checkbox"
@@ -281,10 +335,25 @@ function ElementCard({ el, eventType, choice, guests, area, onChange }: { el: De
       </Tap>
       {on && choice && (
         <Rise distance={6} duration={240} style={{ marginTop: 14 }}>
+          {/* Desktop: the styles side by side as small cards; phones: one row each. */}
+          <View style={wide && { flexDirection: 'row', gap: 8, marginBottom: 8 }}>
           {options.map((o) => {
             const active = o.id === choice.option;
+            const pick = () => onChange({ ...choice, option: o.id, qty: o.suggest || opt?.suggest ? suggestQty(el, o, guests, area) : choice.qty });
+            if (wide) {
+              return (
+                <Tap key={o.id} onPress={pick} style={[styles.optRow, styles.optCol, active && styles.optActive]} scaleTo={0.99} hover="chip" accessibilityRole="radio" accessibilityState={{ selected: active }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', alignSelf: 'stretch' }}>
+                    <Ionicons name={active ? 'radio-button-on' : 'radio-button-off'} size={19} color={active ? colors.forest : colors.faint} />
+                    <T variant="label" color={colors.forest} style={{ marginLeft: 'auto' }}>{pkr(o.price)}</T>
+                  </View>
+                  <T variant="label" color={colors.ink} style={{ marginTop: 8 }}>{o.label}</T>
+                  <T variant="caption">{o.size}</T>
+                </Tap>
+              );
+            }
             return (
-              <Tap key={o.id} onPress={() => onChange({ ...choice, option: o.id, qty: o.suggest || opt?.suggest ? suggestQty(el, o, guests, area) : choice.qty })} style={[styles.optRow, active && styles.optActive]} scaleTo={0.99}>
+              <Tap key={o.id} onPress={pick} style={[styles.optRow, active && styles.optActive]} scaleTo={0.99} hover="chip" accessibilityRole="radio" accessibilityState={{ selected: active }}>
                 <Ionicons name={active ? 'radio-button-on' : 'radio-button-off'} size={19} color={active ? colors.forest : colors.faint} />
                 <View style={{ flex: 1 }}>
                   <T variant="label" color={colors.ink}>{o.label}</T>
@@ -294,19 +363,20 @@ function ElementCard({ el, eventType, choice, guests, area, onChange }: { el: De
               </Tap>
             );
           })}
+          </View>
           {countable && (
             <View style={styles.qtyRow}>
               <View style={{ flex: 1 }}>
                 <T variant="label" color={colors.ink}>Quantity ({el.unit})</T>
                 {suggested !== choice.qty ? (
-                  <Tap onPress={() => onChange({ ...choice, qty: suggested })} haptic={false} scaleTo={0.98}>
+                  <Tap onPress={() => onChange({ ...choice, qty: suggested })} haptic={false} scaleTo={0.98} accessibilityRole="button">
                     <T variant="caption" color={colors.forest}>Suggested {num(suggested)} · tap to use</T>
                   </Tap>
                 ) : (
                   <T variant="caption">Sized for your event</T>
                 )}
               </View>
-              <QtyStepper value={choice.qty} min={el.min} max={el.max} onChange={(qty) => onChange({ ...choice, qty })} />
+              <QtyStepper label={el.label} value={choice.qty} min={el.min} max={el.max} onChange={(qty) => onChange({ ...choice, qty })} />
             </View>
           )}
           <T variant="caption" style={{ marginTop: 8, textAlign: 'right' }}>
@@ -326,6 +396,7 @@ const GROUPS: { key: DecorElement['group']; title: string }[] = [
 
 export function ElementsStep({ catalog, draft, onChange, error }: { catalog: Catalog; draft: Draft; onChange: (list: Choice[]) => void; error?: string }) {
   const list = catalog.elements.filter((e) => !e.events || e.events.includes(draft.eventType));
+  const defaults = new Map(catalog.eventTypes.find((e) => e.id === draft.eventType)?.defaults);
   let n = 0;
   const update = (el: DecorElement, c: Choice | null) => {
     const rest = draft.elements.filter((x) => x.key !== el.key);
@@ -343,7 +414,7 @@ export function ElementsStep({ catalog, draft, onChange, error }: { catalog: Cat
             <T variant="eyebrow" style={{ marginBottom: 10, marginTop: 6 }}>{g.title}</T>
             {items.map((el) => (
               <Rise key={el.key} index={n++}>
-                <ElementCard el={el} eventType={draft.eventType} choice={draft.elements.find((c) => c.key === el.key)} guests={draft.guests} area={draft.area} onChange={(c) => update(el, c)} />
+                <ElementCard el={el} eventType={draft.eventType} preferred={defaults.get(el.key)} choice={draft.elements.find((c) => c.key === el.key)} guests={draft.guests} area={draft.area} onChange={(c) => update(el, c)} />
               </Rise>
             ))}
           </View>
@@ -382,7 +453,7 @@ export function EstimateStep({ estimate, loading, error, retry }: { estimate: Es
           )}
           <View>
             <BudgetStatus estimate={estimate} />
-            <SectionCard title="Flower and petal estimate" icon="flower-outline">
+            <SectionCard title="Flower and petal estimate" icon="flower-outline" right={flowerTotal(estimate)}>
               <FlowerQuantities estimate={estimate} />
             </SectionCard>
             <SectionCard title="Cost breakdown" icon="receipt-outline">
@@ -416,8 +487,8 @@ export function ReviewStep({
   const ev = catalog.eventTypes.find((e) => e.id === draft.eventType);
   const venue = catalog.venueTypes.find((v) => v.id === draft.venueType);
   // Same default name the server gives a plan saved without one.
-  const when = draft.date ? new Date(draft.date) : null;
-  const defaultTitle = `${ev?.label ?? 'Event'}${when ? ` · ${when.getDate()} ${MONTHS[when.getMonth()]}` : ' decor'}`;
+  const defaultTitle = draft.date ? autoTitle(ev?.label ?? 'Event', draft.date) : `${ev?.label ?? 'Event'} decor`;
+
   return (
     <View>
       <StepIntro title="Review and save" text="Give your plan a name. You can edit it, duplicate it or send it to a decorator later." />
@@ -453,6 +524,7 @@ export function ReviewStep({
         maxLength={1000}
         style={{ marginTop: 18 }}
       />
+      <T variant="caption" color={draft.notes.length >= 950 ? colors.terracotta : colors.muted} style={{ textAlign: 'right', marginTop: 4, fontVariant: ['tabular-nums'] }}>{draft.notes.length}/1000</T>
     </View>
   );
 }
@@ -471,7 +543,13 @@ const styles = StyleSheet.create({
   },
   activeCard: { borderColor: colors.forest, backgroundColor: '#FBFDFB' },
   eventIcon: { width: 44, height: 44, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
+  gridItem: { width: '49%' },
+  fill: { flexGrow: 1 },
   grid2: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 12 },
+  // flex: 0 becomes CSS `flex: 0 1 0%` on web, whose zero basis overrides the width and squeezes
+  // each card to one letter wide; -1 keeps the 48% width there (grow 0, basis auto).
+  venueCard: { flex: Platform.OS === 'web' ? -1 : 0, width: '48%', minHeight: 0 },
   hint: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12, padding: 12, borderRadius: radius.md, backgroundColor: colors.sageSoft },
   budget: { fontFamily: fonts.serif, fontSize: 34, lineHeight: 42, color: colors.ink, textAlign: 'center', fontVariant: ['tabular-nums'] },
   themeCard: { padding: 16, borderRadius: radius.lg, borderWidth: 1.2, borderColor: colors.lineStrong, backgroundColor: colors.surface },
@@ -479,6 +557,7 @@ const styles = StyleSheet.create({
   reason: { flexDirection: 'row', alignItems: 'flex-start', gap: 6 },
   toggle: { width: 32, height: 32, borderRadius: 16, borderWidth: 1.2, borderColor: colors.lineStrong, alignItems: 'center', justifyContent: 'center' },
   optRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, borderRadius: radius.md, borderWidth: 1, borderColor: colors.lineStrong, marginBottom: 8 },
+  optCol: { flex: 1, flexDirection: 'column', alignItems: 'flex-start', gap: 0, marginBottom: 0 },
   optActive: { borderColor: colors.forest, backgroundColor: colors.sageSoft },
   updating: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 10 },
   stale: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12, marginBottom: 12, borderRadius: radius.md, backgroundColor: colors.dangerSoft },

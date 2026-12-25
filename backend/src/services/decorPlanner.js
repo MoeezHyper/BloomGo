@@ -3,6 +3,7 @@
 const { flowerBySlug } = require('../data/flowers');
 const { cityById } = require('../data/cities');
 const { flowerCalendar, MONTH_NAMES } = require('./seasons');
+const { pkMonth, pkToday } = require('../utils');
 const C = require('./decorCatalog');
 
 const DAY = 86400000;
@@ -80,7 +81,7 @@ function themeFlowers(theme, city, month) {
 }
 
 function suggestThemes({ event, date, city, venue, guests, budget }) {
-  const month = date.getMonth() + 1;
+  const month = pkMonth(date);
   const perGuest = budget / guests;
   const themes = C.THEMES.map((t) => {
     const flowers = themeFlowers(t, city, month);
@@ -137,7 +138,7 @@ function splitStems(stems, flowers) {
 }
 
 function computeEstimate(v) {
-  const month = v.date.getMonth() + 1;
+  const month = pkMonth(v.date);
   const flowers = themeFlowers(v.theme, v.city, month);
   const byFlower = flowers.map((f) => ({
     ...f,
@@ -236,7 +237,7 @@ function savingIdeas(v, base) {
     }
     if (item.qty >= 4) {
       const half = Math.max(item.el.min, Math.ceil(item.qty / 2));
-      const text = item.el.key === 'centrepieces' ? 'Put centrepieces on every other table' : `Halve the ${item.el.label.toLowerCase()} (${half} ${item.el.unit})`;
+      const text = item.el.key === 'centrepieces' ? 'Put centrepieces on every other table' : `Halve the ${item.el.label.toLowerCase()} (${half} × ${item.el.unit})`;
       add(`${item.el.key}-qty`, text, { ...v, elements: v.elements.map((x) => (x === item ? { ...x, qty: half } : x)) });
     }
     if (['photobooth', 'ceiling', 'aisle'].includes(item.el.key) && v.elements.length > 1) {
@@ -245,8 +246,8 @@ function savingIdeas(v, base) {
   }
   const off = base.flowers.filter((f) => !f.inSeason);
   if (off.length) {
-    const saving = Math.round(off.reduce((s, f) => s + f.cost * (1 - 1 / C.OFF_SEASON_MARKUP), 0));
-    if (saving > 0) ideas.push({ key: 'season', text: `Swap ${listNames(off.map((f) => f.name.toLowerCase()))} for in-season flowers (saves about ${rs(saving)})`, saving });
+    const saving = roundTo(off.reduce((s, f) => s + f.cost * (1 - 1 / C.OFF_SEASON_MARKUP), 0), 100);
+    if (saving > 0) ideas.push({ key: 'season', text: `Ask your decorator to swap ${listNames(off.map((f) => f.name.toLowerCase()))} for in-season flowers (saves about ${rs(saving)})`, saving });
   }
   // Only the single best cheaper theme that still suits the event.
   const themeIdeas = [];
@@ -315,7 +316,8 @@ function catalog() {
   };
 }
 
-// Days from today (local midnight) to the event; negative when it has passed.
-const daysUntil = (date) => Math.floor((new Date(date).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / DAY);
+// Days from today to the event in Pakistan time; negative when it has passed.
+const daysUntil = (date) => Math.round((Date.parse(pkToday(new Date(date))) - Date.parse(pkToday())) / DAY);
+
 
 module.exports = { readInput, suggestThemes, estimate, catalog, daysUntil, rs };

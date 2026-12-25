@@ -5,7 +5,7 @@ const mongoose = require('mongoose');
 const Booking = require('../models/Booking');
 const User = require('../models/User');
 const { requireAuth, requireRole } = require('../middleware/auth');
-const { uploadImages } = require('../middleware/upload');
+const { uploadImages, uploadExists } = require('../middleware/upload');
 const { trimStr } = require('../utils');
 const { cityById } = require('../data/cities');
 const B = require('../services/bookings');
@@ -15,12 +15,19 @@ router.use(requireAuth);
 
 const { ACTIVE } = Booking;
 const CHANGEABLE = ['requested', 'confirmed'];
+const AGREED = ['confirmed', 'in_progress'];
 // The gardener's contact details and the full address are shared from these states on.
 const SHARED = ['confirmed', 'in_progress', 'completed'];
-const PHOTO_RE = /^\/uploads\/[\w.-]+$/;
 const isId = (v) => typeof v === 'string' && mongoose.isValidObjectId(v);
 const sameId = (a, b) => !!a && !!b && String(a._id ?? a) === String(b._id ?? b);
-const bad = (res, error, status = 400) => res.status(status).json({ error });
+const bad = (res, error, status = 400, extra) => res.status(status).json({ error, ...extra });
+
+// Visits whose time has passed are closed before anything reads or changes a booking, so they
+// never hold a slot.
+router.use(async (_req, _res, next) => {
+  await B.closeLapsed();
+  next();
+});
 
 // ---------- Helpers ----------
 const customerCity = (u) => (u.addresses.find((a) => a.isDefault) || u.addresses[0])?.city || u.city || 'islamabad';
@@ -30,59 +37,90 @@ async function cityGardeners(city) {
   return list.filter((g) => B.servesCity(g, city));
 }
 
+const isWorking = (g) => g.role === 'gardener' && g.status === 'active';
+
 async function findGardener(id) {
   if (!isId(id)) return null;
   const g = await User.findById(id);
-  return g && g.role === 'gardener' && g.status === 'active' ? g : null;
+  return g && isWorking(g) ? g : null;
 }
 
-// Keys "gardenerId|date|slot" of active bookings that block a gardener's slot.
+const hoursOf = (b) => B.visitHours(b.serviceId, b.addOns);
+// "date|slot" for every slot a booking runs into.
+const slotKeys = (b) => B.slotsCovered(b.slot, hoursOf(b)).map((s) => `${b.date}|${s}`);
+const VISIT_FIELDS = { gardener: 1, date: 1, slot: 1, serviceId: 1, addOns: 1 };
+
+// Keys "gardenerId|date|slot" of active bookings that block a gardener's slots.
 async function busyKeys(gardenerIds, dates, excludeId) {
   if (!gardenerIds.length) return new Set();
   const q = { gardener: { $in: gardenerIds }, date: { $in: dates }, status: { $in: ACTIVE } };
   if (excludeId) q._id = { $ne: excludeId };
-  const rows = await Booking.find(q, { gardener: 1, date: 1, slot: 1 }).lean();
-  return new Set(rows.map((r) => `${r.gardener}|${r.date}|${r.slot}`));
+  const rows = await Booking.find(q, VISIT_FIELDS).lean();
+  return new Set(rows.flatMap((r) => slotKeys(r).map((k) => `${r.gardener}|${k}`)));
 }
 
 // Keys "date|slot" where this customer already has an active visit.
 async function customerKeys(customerId, dates, excludeId) {
   const q = { customer: customerId, date: { $in: dates }, status: { $in: ACTIVE } };
   if (excludeId) q._id = { $ne: excludeId };
-  const rows = await Booking.find(q, { date: 1, slot: 1 }).lean();
-  return new Set(rows.map((r) => `${r.date}|${r.slot}`));
+  const rows = await Booking.find(q, VISIT_FIELDS).lean();
+  return new Set(rows.flatMap(slotKeys));
 }
 
-function slotsFor(date, gardeners, busy, mine, now = Date.now()) {
-  const working = gardeners.filter((g) => B.worksOn(g, date));
+const isFree = (busy, g, date, slot, hours) => B.slotsCovered(slot, hours).every((s) => !busy.has(`${g._id}|${date}|${s}`));
+
+// Every start time of a day for a visit of `hours`; `current` is the booking being moved.
+function slotsFor(date, { gardeners, hours, current }, busy, mine, now = Date.now()) {
   return B.SLOTS.map((s) => {
+    const able = gardeners.filter((g) => B.canCover(g, date, s.id, hours));
     let reason = null;
-    if (B.isTooSoon(date, s.id, now)) reason = 'past';
-    else if (!working.length) reason = 'off';
-    else if (mine.has(`${date}|${s.id}`)) reason = 'yours';
-    else if (!working.some((g) => !busy.has(`${g._id}|${date}|${s.id}`))) reason = gardeners.length === 1 ? 'booked' : 'full';
-    return { id: s.id, label: s.label, startLabel: s.startLabel, available: !reason, reason };
+    if (current && current.date === date && current.slot === s.id) reason = 'current';
+    else if (B.isTooSoon(date, s.id, now)) reason = 'past';
+    else if (!able.length) reason = 'off';
+    else if (B.slotsCovered(s.id, hours).some((id) => mine.has(`${date}|${id}`))) reason = 'yours';
+    else if (!able.some((g) => isFree(busy, g, date, s.id, hours))) reason = gardeners.length === 1 ? 'booked' : 'full';
+    return { id: s.id, label: B.rangeLabel(s.id, hours), startLabel: s.startLabel, available: !reason, reason };
   });
 }
 
-const STALE_MS = 24 * 3600000;
+const inactiveMsg = (g) => `${g.name} is no longer available. Please cancel this visit and book another gardener.`;
+const DUPLICATE_MSG = 'You already have a visit booked at that time.';
 
-// Closed automatically: requests nobody confirmed before the visit time, and confirmed
-// visits that were never started by a day after their end time.
-async function closeLapsed() {
-  const now = new Date();
-  const close = (filter, note) =>
-    Booking.updateMany(filter, {
-      $set: { status: 'cancelled', cancelReason: note, updatedAt: now },
-      $unset: { slotKey: 1 },
-      $push: { history: { type: 'cancelled', at: now, byRole: 'system', byName: '', note } },
-      $inc: { __v: 1 },
-    });
-  await close({ status: 'requested', startAt: { $lte: now } }, 'No gardener confirmed the request before the visit time.');
-  await close({ status: 'confirmed', endAt: { $lte: new Date(now.getTime() - STALE_MS) } }, 'The visit was never started, so it was closed automatically.');
+// Why a visit can't be placed at this time, as [message, status, extra], or null when it can.
+async function placeProblem({ customer, gardener, city, date, slot, hours, exclude }) {
+  const covered = B.slotsCovered(slot, hours);
+  const mine = await customerKeys(customer._id, [date], exclude);
+  if (covered.some((s) => mine.has(`${date}|${s}`))) return [DUPLICATE_MSG, 409, { code: 'duplicate' }];
+  if (gardener) {
+    if (!B.worksOn(gardener, date)) return [`${gardener.name} does not work on ${B.dayName(date)}s. Please pick another day.`];
+    if (!B.inHours(gardener, slot, hours)) return [`${gardener.name} works ${gardener.professional.hours} and this visit takes about ${hours} hours. Please pick another slot.`];
+    const busy = await busyKeys([gardener._id], [date], exclude);
+    return isFree(busy, gardener, date, slot, hours) ? null : [`${gardener.name} is already booked at that time. Please pick another slot.`, 409];
+  }
+  const working = (await cityGardeners(city)).filter((g) => B.worksOn(g, date));
+  if (!working.length) return [`No gardeners are available in ${cityById(city)?.name ?? 'your city'} on that day yet. Please pick another day.`];
+  const pool = working.filter((g) => B.inHours(g, slot, hours));
+  if (!pool.length) return ['No gardeners work at that time. Please pick another slot.'];
+  const busy = await busyKeys(pool.map((g) => g._id), [date], exclude);
+  return pool.some((g) => isFree(busy, g, date, slot, hours)) ? null : ['Every gardener is booked at that time. Please pick another slot.', 409];
 }
 
 const isOpen = (b) => !b.gardener && b.status === 'requested';
+
+// The gardener's own visits that can stop them accepting another one.
+const activeVisits = (u) => (u.role === 'gardener' ? Booking.find({ gardener: u._id, status: { $in: ACTIVE } }, { ...VISIT_FIELDS, status: 1 }).lean() : []);
+
+// Why this gardener can't accept a request ('' when they can).
+function acceptBlock(b, u, visits) {
+  if (b.startAt.getTime() <= Date.now()) return 'The visit time has passed, so this request can no longer be accepted.';
+  if (!B.worksOn(u, b.date)) return `${B.dayName(b.date)} is not one of your working days. Update your availability first.`;
+  if (!B.inHours(u, b.slot, hoursOf(b))) return `This visit (${B.rangeLabel(b.slot, hoursOf(b))}) is outside your working hours. Update your availability first.`;
+  // A request sent to this gardener already holds its time, so only agreed visits can clash with it.
+  const against = b.gardener ? AGREED : ACTIVE;
+  const keys = new Set(slotKeys(b));
+  const clash = visits.some((v) => !sameId(v, b) && against.includes(v.status) && slotKeys(v).some((k) => keys.has(k)));
+  return clash ? CONFLICT_MSG : '';
+}
 
 function canSee(b, u) {
   if (u.role === 'admin') return true;
@@ -98,7 +136,7 @@ function canSee(b, u) {
 const changeable = (b, now = Date.now()) => b.status === 'requested' || (b.status === 'confirmed' && b.startAt.getTime() - now >= B.CHANGE_CUTOFF_MS);
 const cutoffMsg = (what) => `Confirmed visits can be ${what} until ${B.CHANGE_CUTOFF_MS / 3600000} hours before the start time. Please call your gardener.`;
 
-function permissions(b, u, now = Date.now()) {
+function permissions(b, u, canAccept, now = Date.now()) {
   const assigned = sameId(b.gardener, u);
   const canChange = changeable(b, now);
   const ownCustomer = u.role === 'customer' && sameId(b.customer, u);
@@ -106,7 +144,7 @@ function permissions(b, u, now = Date.now()) {
   return {
     cancel: (ownCustomer && canChange) || (u.role === 'admin' && ACTIVE.includes(b.status)),
     reschedule: ownCustomer && canChange,
-    accept: gardener && b.status === 'requested' && (assigned || isOpen(b)),
+    accept: canAccept,
     decline: gardener && b.status === 'requested' && (assigned || isOpen(b)),
     start: gardener && assigned && b.status === 'confirmed' && B.todayPk(now) >= b.date,
     complete: gardener && assigned && b.status === 'in_progress',
@@ -116,28 +154,33 @@ function permissions(b, u, now = Date.now()) {
 const personView = (p, withPhone) => (p ? { id: String(p._id), name: p.name, avatarColor: p.avatarColor, phone: withPhone ? p.phone || '' : '' } : null);
 
 // The booking as the given viewer may see it (expects customer and gardener populated).
-function view(b, u) {
+// `visits` is activeVisits() of a gardener viewer.
+function view(b, u, visits = []) {
   const svc = B.serviceById(b.serviceId);
-  const slot = B.slotById(b.slot);
+  const hours = hoursOf(b);
   const assigned = sameId(b.gardener, u);
   const admin = u.role === 'admin';
   // The assigned gardener sees the full address and phone only once they have accepted.
   const shared = assigned && SHARED.includes(b.status);
   const fullAddress = admin || u.role === 'customer' || shared;
   const g = b.gardener;
+  const answerable = u.role === 'gardener' && b.status === 'requested' && (assigned || isOpen(b));
+  const acceptBlockedReason = answerable ? acceptBlock(b, u, visits) : '';
+  const canAccept = answerable && !acceptBlockedReason;
   return {
     id: String(b._id),
     ref: b.ref,
     status: b.status,
     open: isOpen(b),
-    service: { id: b.serviceId, name: svc?.name ?? 'Garden service', icon: svc?.icon ?? 'leaf-outline', durationHours: svc?.durationHours ?? 2 },
+    allPassed: isOpen(b) && b.allPassed,
+    service: { id: b.serviceId, name: svc?.name ?? 'Garden service', icon: svc?.icon ?? 'leaf-outline', durationHours: hours },
     date: b.date,
     weekday: B.weekdayOf(b.date),
     slot: b.slot,
-    slotLabel: slot?.label ?? b.slot,
+    slotLabel: B.rangeLabel(b.slot, hours),
     when: B.whenLabel(b.date, b.slot),
     startAt: b.startAt,
-    endAt: b.endAt,
+    endAt: B.slotTimes(b.date, b.slot, hours).endAt,
     city: b.city,
     address: fullAddress ? b.address : { label: '', line1: '', area: b.address.area, city: b.address.city, notes: '' },
     size: b.size,
@@ -152,13 +195,15 @@ function view(b, u) {
     gardener: g
       ? { ...personView(g, admin || assigned || (u.role === 'customer' && SHARED.includes(b.status))), experienceYears: g.professional?.experienceYears ?? 0, rate: g.professional?.rate ?? 0 }
       : null,
-    can: permissions(b, u),
+    can: permissions(b, u, canAccept),
+    canAccept,
+    acceptBlockedReason,
     createdAt: b.createdAt,
     updatedAt: b.updatedAt,
   };
 }
 
-const populate = (q) => q.populate('customer', 'name phone avatarColor').populate('gardener', 'name phone avatarColor professional');
+const populate = (q) => q.populate('customer', 'name phone avatarColor').populate('gardener', 'name phone avatarColor professional role status');
 
 async function loadVisible(req, res) {
   if (!isId(req.params.id)) {
@@ -175,7 +220,12 @@ async function loadVisible(req, res) {
 
 const event = (u, type, note = '') => ({ type, at: new Date(), byRole: u.role, byName: u.name, note });
 
+const CONFLICT_MSG = 'You already have a visit at this time.';
 const CHANGED_MSG = 'This booking was just updated. Please refresh and try again.';
+
+// The unique index on `claims` refused an overlapping visit (see models/Booking.js).
+const isClash = (e) => e.code === 11000 && !!e.keyPattern?.claims;
+const isCustomerClash = (e) => String(e.keyValue?.claims).startsWith('c:');
 
 // Saves with a version check, so a change that raced with another one fails with a 409.
 async function saveSafely(b, res, conflictMsg = CHANGED_MSG) {
@@ -187,8 +237,9 @@ async function saveSafely(b, res, conflictMsg = CHANGED_MSG) {
       bad(res, CHANGED_MSG, 409);
       return false;
     }
-    if (e.code === 11000 && e.keyPattern?.slotKey) {
-      bad(res, conflictMsg, 409);
+    if (isClash(e)) {
+      if (isCustomerClash(e)) bad(res, DUPLICATE_MSG, 409, { code: 'duplicate' });
+      else bad(res, conflictMsg, 409);
       return false;
     }
     throw e;
@@ -197,7 +248,7 @@ async function saveSafely(b, res, conflictMsg = CHANGED_MSG) {
 
 async function respond(res, id, u, status = 200) {
   const fresh = await populate(Booking.findById(id));
-  res.status(status).json({ booking: view(fresh, u) });
+  res.status(status).json({ booking: view(fresh, u, await activeVisits(u)) });
 }
 
 async function newRef() {
@@ -220,11 +271,13 @@ function checkSize(service, size) {
   return null;
 }
 
-function checkDateSlot(date, slot) {
+function checkDateSlot(date, slot, service, hours) {
   if (!B.isValidDate(date)) return 'Please choose a date.';
   if (!B.slotById(slot)) return 'Please choose a time slot.';
+  if (date < B.todayPk()) return 'That day has passed. Please pick a day from today on.';
   if (!B.inWindow(date)) return `Visits can be booked up to ${B.BOOKING_WINDOW_DAYS} days ahead.`;
   if (B.isTooSoon(date, slot)) return 'That time has passed or is too soon. Please pick a later slot.';
+  if (B.runsLate(slot, hours)) return `${service?.name ?? 'This visit'} takes about ${hours} hours, so it can’t start at ${B.slotById(slot).startLabel}. Please pick another slot.`;
   return null;
 }
 
@@ -276,38 +329,40 @@ router.get('/gardeners', requireRole('customer', 'admin'), async (req, res) => {
   });
 });
 
-// Resolves who a slot check is for: a booking being rescheduled, one gardener or everyone in a city.
+// Resolves who a slot check is for: a booking being rescheduled, one gardener or everyone in a
+// city. `serviceId` and `addOns` (comma separated) say how long the new visit takes.
 async function slotTarget(req) {
   const u = req.user;
   if (req.query.bookingId) {
     if (!isId(req.query.bookingId)) return { error: 'Booking not found.', status: 404 };
-    const b = await Booking.findById(req.query.bookingId);
+    const b = await populate(Booking.findById(req.query.bookingId));
     if (!b || !sameId(b.customer, u)) return { error: 'Booking not found.', status: 404 };
-    const gardeners = b.gardener ? [await User.findById(b.gardener)].filter(Boolean) : await cityGardeners(b.city);
-    return { gardeners, exclude: b._id, current: b };
+    if (b.gardener && !isWorking(b.gardener)) return { error: inactiveMsg(b.gardener), status: 409 };
+    const gardeners = b.gardener ? [b.gardener] : await cityGardeners(b.city);
+    return { gardeners, hours: hoursOf(b), exclude: b._id, current: b };
   }
+  const hours = B.visitHours(req.query.serviceId, String(req.query.addOns ?? '').split(','));
   if (req.query.gardenerId) {
     const g = await findGardener(req.query.gardenerId);
     if (!g) return { error: 'That gardener is not available.', status: 404 };
-    return { gardeners: [g] };
+    return { gardeners: [g], hours };
   }
   const city = req.query.city || customerCity(u);
   if (!cityById(city)) return { error: 'Unknown city.' };
-  return { gardeners: await cityGardeners(city) };
+  return { gardeners: await cityGardeners(city), hours };
 }
 
 // Free and taken time slots for one day.
 router.get('/slots', requireRole('customer'), async (req, res) => {
   const { date } = req.query;
   if (!B.isValidDate(date)) return bad(res, 'Please choose a date.');
+  if (date < B.todayPk()) return bad(res, 'That day has passed. Please pick a day from today on.');
   if (!B.inWindow(date)) return bad(res, `Visits can be booked up to ${B.BOOKING_WINDOW_DAYS} days ahead.`);
   const t = await slotTarget(req);
   if (t.error) return bad(res, t.error, t.status);
   const busy = await busyKeys(t.gardeners.map((g) => g._id), [date], t.exclude);
   const mine = await customerKeys(req.user._id, [date], t.exclude);
-  const slots = slotsFor(date, t.gardeners, busy, mine).map((s) =>
-    t.current && t.current.date === date && t.current.slot === s.id ? { ...s, available: false, reason: 'current' } : s
-  );
+  const slots = slotsFor(date, t, busy, mine);
   res.json({ date, weekday: B.weekdayOf(date), noGardeners: t.gardeners.length === 0, slots });
 });
 
@@ -320,9 +375,10 @@ router.get('/days', requireRole('customer'), async (req, res) => {
   const busy = await busyKeys(t.gardeners.map((g) => g._id), dates, t.exclude);
   const mine = await customerKeys(req.user._id, dates, t.exclude);
   const days = dates.map((date) => {
-    const slots = slotsFor(date, t.gardeners, busy, mine);
-    const working = t.gardeners.some((g) => B.worksOn(g, date));
-    return { date, weekday: B.weekdayOf(date), free: slots.filter((s) => s.available).length, off: !working, passed: slots.every((s) => s.reason === 'past'), discount: B.DISCOUNT_DAYS.includes(B.weekdayOf(date)) };
+    const slots = slotsFor(date, t, busy, mine);
+    const working = t.gardeners.some((g) => B.SLOTS.some((s) => B.canCover(g, date, s.id, t.hours)));
+    const passed = slots.some((s) => s.reason === 'past') && slots.every((s) => s.reason === 'past' || s.reason === 'off');
+    return { date, weekday: B.weekdayOf(date), free: slots.filter((s) => s.available).length, off: !working, passed, discount: B.DISCOUNT_DAYS.includes(B.weekdayOf(date)) };
   });
   res.json({ noGardeners: t.gardeners.length === 0, days });
 });
@@ -360,7 +416,6 @@ router.post('/estimate', requireRole('customer'), async (req, res) => {
 // ---------- Bookings ----------
 router.get('/', async (req, res) => {
   const u = req.user;
-  await closeLapsed();
   // Newest 300 first, then back into date order.
   if (u.role === 'customer') {
     const items = (await populate(Booking.find({ customer: u._id }).sort({ startAt: -1 }).limit(300))).reverse();
@@ -370,16 +425,18 @@ router.get('/', async (req, res) => {
     const mine = (await populate(Booking.find({ gardener: u._id }).sort({ startAt: -1 }).limit(300))).reverse();
     const openRaw = await populate(Booking.find({ gardener: null, status: 'requested', passedBy: { $ne: u._id } }).sort({ startAt: 1 }).limit(100));
     const open = openRaw.filter((b) => B.servesCity(u, b.city));
-    return res.json({ items: mine.map((b) => view(b, u)), open: open.map((b) => view(b, u)) });
+    const visits = await activeVisits(u);
+    return res.json({ items: mine.map((b) => view(b, u, visits)), open: open.map((b) => view(b, u, visits)) });
   }
   if (u.role !== 'admin') return bad(res, 'You do not have access to this area.', 403);
 
-  const filter = {};
+  const search = {};
   const status = req.query.status;
-  if (status === 'open') Object.assign(filter, { gardener: null, status: 'requested' });
+  const byStatus = {};
+  if (status === 'open') Object.assign(byStatus, { gardener: null, status: 'requested' });
   else if (status && status !== 'all') {
     if (!Booking.STATUSES.includes(status)) return bad(res, 'Unknown status filter.');
-    filter.status = status;
+    byStatus.status = status;
   }
   const q = trimStr(req.query.q, 60);
   if (q) {
@@ -387,19 +444,28 @@ router.get('/', async (req, res) => {
     const people = await User.find({ $or: [{ name: rx }, { email: rx }] }, { _id: 1 }).lean();
     const ids = people.map((p) => p._id);
     const services = B.SERVICES.filter((s) => rx.test(s.name)).map((s) => s.id);
-    filter.$or = [{ ref: rx }, { customer: { $in: ids } }, { gardener: { $in: ids } }, { serviceId: { $in: services } }, { 'address.area': rx }];
+    search.$or = [{ ref: rx }, { customer: { $in: ids } }, { gardener: { $in: ids } }, { serviceId: { $in: services } }, { 'address.area': rx }];
   }
-  const items = await populate(Booking.find(filter).sort({ startAt: -1 }).limit(300));
-  const grouped = await Booking.aggregate([{ $group: { _id: '$status', n: { $sum: 1 }, value: { $sum: '$price.total' } } }]);
-  const counts = { all: 0, open: await Booking.countDocuments({ gardener: null, status: 'requested' }) };
+  const items = await populate(Booking.find({ ...search, ...byStatus }).sort({ startAt: -1 }).limit(300));
+  // `counts` follow the search (for the filter chips); `totals` cover every booking.
+  const totals = await statusCounts({});
+  const counts = q ? await statusCounts(search) : totals;
+  res.json({ items: items.map((b) => view(b, u)), counts, totals, completedValue: totals.completedValue });
+});
+
+async function statusCounts(match) {
+  const [grouped, open] = await Promise.all([
+    Booking.aggregate([{ $match: match }, { $group: { _id: '$status', n: { $sum: 1 }, value: { $sum: '$price.total' } } }]),
+    Booking.countDocuments({ ...match, gardener: null, status: 'requested' }),
+  ]);
+  const counts = { all: 0, open, completedValue: grouped.find((g) => g._id === 'completed')?.value ?? 0 };
   for (const s of Booking.STATUSES) counts[s] = 0;
   for (const g of grouped) {
     counts[g._id] = g.n;
     counts.all += g.n;
   }
-  const completedValue = grouped.find((g) => g._id === 'completed')?.value ?? 0;
-  res.json({ items: items.map((b) => view(b, u)), counts, completedValue });
-});
+  return counts;
+}
 
 router.post('/', requireRole('customer'), async (req, res) => {
   const u = req.user;
@@ -410,7 +476,8 @@ router.post('/', requireRole('customer'), async (req, res) => {
   if (sizeErr) return bad(res, sizeErr);
   const { addOns, error } = cleanAddOns(body.addOns);
   if (error) return bad(res, error);
-  const timeErr = checkDateSlot(body.date, body.slot);
+  const hours = B.visitHours(service.id, addOns);
+  const timeErr = checkDateSlot(body.date, body.slot, service, hours);
   if (timeErr) return bad(res, timeErr);
   const addr = u.addresses.find((a) => a.id === body.addressId);
   if (!addr) return bad(res, 'Please choose the address for the visit.');
@@ -419,23 +486,18 @@ router.post('/', requireRole('customer'), async (req, res) => {
   if (body.photos !== undefined && !Array.isArray(body.photos)) return bad(res, 'Photos could not be read.');
   const photos = body.photos || [];
   if (photos.length > 4) return bad(res, 'You can add up to 4 photos.');
-  if (photos.some((p) => typeof p !== 'string' || !PHOTO_RE.test(p))) return bad(res, 'Please upload photos through the app.');
+  if (!photos.every(uploadExists)) return bad(res, 'One of the photos could not be found. Please add it again.');
 
   let gardener = null;
   if (body.gardenerId) {
     gardener = await findGardener(body.gardenerId);
     if (!gardener) return bad(res, 'That gardener is not available.');
     if (!B.servesCity(gardener, addr.city)) return bad(res, `${gardener.name} does not work in ${cityById(addr.city).name}. Choose another gardener or any available gardener.`);
-    if (!B.worksOn(gardener, body.date)) return bad(res, `${gardener.name} does not work on ${B.weekdayOf(body.date)}s. Please pick another day.`);
-  } else {
-    const pool = (await cityGardeners(addr.city)).filter((g) => B.worksOn(g, body.date));
-    if (!pool.length) return bad(res, `No gardeners are available in ${cityById(addr.city).name} on that day yet.`);
-    const busy = await busyKeys(pool.map((g) => g._id), [body.date]);
-    if (pool.every((g) => busy.has(`${g._id}|${body.date}|${body.slot}`))) return bad(res, 'Every gardener is booked at that time. Please pick another slot.', 409);
   }
-  if ((await customerKeys(u._id, [body.date])).has(`${body.date}|${body.slot}`)) return bad(res, 'You already have a visit booked at that time.', 409);
+  const problem = await placeProblem({ customer: u, gardener, city: addr.city, date: body.date, slot: body.slot, hours });
+  if (problem) return bad(res, ...problem);
 
-  const { startAt, endAt } = B.slotTimes(body.date, body.slot);
+  const { startAt, endAt } = B.slotTimes(body.date, body.slot, hours);
   const b = new Booking({
     ref: await newRef(),
     customer: u._id,
@@ -461,9 +523,8 @@ router.post('/', requireRole('customer'), async (req, res) => {
 });
 
 router.get('/:id', async (req, res) => {
-  await closeLapsed();
   const b = await loadVisible(req, res);
-  if (b) res.json({ booking: view(b, req.user) });
+  if (b) res.json({ booking: view(b, req.user, await activeVisits(req.user)) });
 });
 
 router.post('/:id/reschedule', requireRole('customer'), async (req, res) => {
@@ -473,21 +534,21 @@ router.post('/:id/reschedule', requireRole('customer'), async (req, res) => {
   if (!CHANGEABLE.includes(b.status)) return bad(res, 'Only requested or confirmed visits can be rescheduled.', 409);
   if (!changeable(b)) return bad(res, cutoffMsg('rescheduled'), 409);
   const { date, slot } = req.body || {};
-  const timeErr = checkDateSlot(date, slot);
+  const service = B.serviceById(b.serviceId);
+  const hours = hoursOf(b);
+  const timeErr = checkDateSlot(date, slot, service, hours);
   if (timeErr) return bad(res, timeErr);
   if (date === b.date && slot === b.slot) return bad(res, 'Please choose a different time from the current one.');
-  if (b.gardener && !B.worksOn(b.gardener, date)) return bad(res, `${b.gardener.name} does not work on ${B.weekdayOf(date)}s. Please pick another day.`);
-  if (!b.gardener) {
-    const pool = (await cityGardeners(b.city)).filter((g) => B.worksOn(g, date));
-    if (!pool.length) return bad(res, 'No gardeners are available on that day. Please pick another day.');
-  }
-  if ((await customerKeys(u._id, [date], b._id)).has(`${date}|${slot}`)) return bad(res, 'You already have a visit booked at that time.', 409);
+  if (b.gardener && !isWorking(b.gardener)) return bad(res, inactiveMsg(b.gardener), 409);
+  const problem = await placeProblem({ customer: u, gardener: b.gardener, city: b.city, date, slot, hours, exclude: b._id });
+  if (problem) return bad(res, ...problem);
 
   const before = B.whenLabel(b.date, b.slot);
   const oldTotal = b.price.total;
-  const { startAt, endAt } = B.slotTimes(date, slot);
-  Object.assign(b, { date, slot, startAt, endAt });
-  b.price = B.estimate({ service: B.serviceById(b.serviceId), size: b.size, addOns: b.addOns, city: b.city, date, gardener: b.gardener });
+  const { startAt, endAt } = B.slotTimes(date, slot, hours);
+  // Gardeners who passed on the old time get to see the new one.
+  Object.assign(b, { date, slot, startAt, endAt, passedBy: [], allPassed: false });
+  b.price = B.estimate({ service, size: b.size, addOns: b.addOns, city: b.city, date, gardener: b.gardener, agreed: b.price });
   const priceNote = b.price.total !== oldTotal ? ` New total ${B.formatPKR(b.price.total)}.` : '';
   // A confirmed gardener has to accept the new time again.
   const reconfirm = b.gardener && b.status === 'confirmed';
@@ -526,39 +587,41 @@ async function lostOpenRequest(req, res) {
   return true;
 }
 
+// Accepting confirms one exact time: the app sends the `date` and `slot` it is showing.
 router.post('/:id/accept', requireRole('gardener'), async (req, res) => {
   const u = req.user;
-  await closeLapsed();
   if (await lostOpenRequest(req, res)) return;
   const b = await loadVisible(req, res);
   if (!b) return;
   if (b.status !== 'requested') return bad(res, 'This request has already been answered.', 409);
-  if (b.startAt.getTime() <= Date.now()) return bad(res, 'The visit time has passed, so this request can no longer be accepted.', 409);
-  if (!B.worksOn(u, b.date)) return bad(res, `${B.weekdayOf(b.date)} is not one of your working days. Update your availability first.`, 409);
-  const conflict = 'You already have a visit at this time.';
-  if (sameId(b.gardener, u)) {
-    b.status = 'confirmed';
-    b.history.push(event(u, 'confirmed'));
-    if (!(await saveSafely(b, res, conflict))) return;
-    return respond(res, b._id, u);
-  }
-  // Open request: the first gardener to accept gets it.
+  const { date = b.date, slot = b.slot } = req.body || {};
+  const visits = await activeVisits(u);
+  const moved = (now) => bad(res, `The home owner moved this visit to ${B.whenLabel(now.date, now.slot)}. Please check the new time.`, 409, { code: 'changed', booking: view(now, u, visits) });
+  if (date !== b.date || slot !== b.slot) return moved(b);
+  const blocked = acceptBlock(b, u, visits);
+  if (blocked) return bad(res, blocked, 409);
+  // Matches only while the request is unchanged, so the first gardener to accept an open one
+  // gets it and nobody confirms a time that has just been moved.
+  const open = isOpen(b);
   try {
     const won = await Booking.findOneAndUpdate(
-      { _id: b._id, gardener: null, status: 'requested', passedBy: { $ne: u._id } },
+      { _id: b._id, gardener: open ? null : u._id, status: 'requested', date, slot, passedBy: { $ne: u._id } },
       {
-        $set: { gardener: u._id, status: 'confirmed', slotKey: `${u._id}|${b.date}|${b.slot}`, updatedAt: new Date() },
-        $push: { history: event(u, 'confirmed', `Accepted by ${u.name}`) },
+        $set: { gardener: u._id, status: 'confirmed', updatedAt: new Date() },
+        ...(open && { $addToSet: { claims: { $each: Booking.gardenerClaims(b, u) } } }),
+        $push: { history: event(u, 'confirmed', open ? `Accepted by ${u.name}` : '') },
         $inc: { __v: 1 },
       },
       { returnDocument: 'after' }
     );
     if (!won) {
-      if (!(await lostOpenRequest(req, res))) bad(res, 'This request is no longer open.', 409);
-      return;
+      if (await lostOpenRequest(req, res)) return;
+      const now = await loadVisible(req, res);
+      if (!now) return;
+      return now.status === 'requested' ? moved(now) : bad(res, CHANGED_MSG, 409);
     }
   } catch (e) {
-    if (e.code === 11000 && e.keyPattern?.slotKey) return bad(res, conflict, 409);
+    if (isClash(e)) return bad(res, CONFLICT_MSG, 409);
     throw e;
   }
   await respond(res, b._id, u);
@@ -573,7 +636,11 @@ router.post('/:id/decline', requireRole('gardener'), async (req, res) => {
   const reason = trimStr(req.body?.reason, 300);
   if (isOpen(b)) {
     // Passing on an open request only hides it for this gardener.
-    await Booking.updateOne({ _id: b._id }, { $addToSet: { passedBy: u._id } });
+    const { date, slot } = b;
+    const after = await Booking.findOneAndUpdate({ _id: b._id, gardener: null, status: 'requested', date, slot }, { $addToSet: { passedBy: u._id } }, { returnDocument: 'after' });
+    if (!after) return bad(res, CHANGED_MSG, 409);
+    const able = (await cityGardeners(b.city)).filter((g) => B.canCover(g, date, slot, hoursOf(b)));
+    if (able.every((g) => after.passedBy.some((id) => sameId(id, g)))) await Booking.updateOne({ _id: b._id, gardener: null, date, slot }, { $set: { allPassed: true } });
     return res.json({ ok: true, passed: true });
   }
   if (reason.length < 3) return bad(res, 'Please give the home owner a short reason.');

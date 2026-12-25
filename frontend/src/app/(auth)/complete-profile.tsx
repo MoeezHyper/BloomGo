@@ -1,5 +1,5 @@
 // First Google sign-in: Google has confirmed who the person is; the app still needs their role and city.
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { Redirect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ComponentRef, useEffect, useRef, useState } from 'react';
 import { BackHandler, Keyboard, StyleSheet, TextInput, View } from 'react-native';
 import { AuthShell } from '@/components/AuthShell';
@@ -8,14 +8,13 @@ import { RolePicker, SIGN_UP_ROLES } from '@/components/auth/RoleCard';
 import { CityField } from '@/components/pickers';
 import { Button, Input, T } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
-import { useToast } from '@/context/ToastContext';
+import { PHONE_ERROR, phoneOk } from '@/lib/constants';
 import { goHomeAfterSignUp } from '@/lib/navigation';
 import type { Role } from '@/lib/types';
 import { space } from '@/theme';
 
 export default function CompleteProfile() {
   const router = useRouter();
-  const toast = useToast();
   const { completeProfile, signOut } = useAuth();
   const params = useLocalSearchParams<{ email?: string; name?: string; role?: string }>();
   const phoneRef = useRef<ComponentRef<typeof TextInput>>(null);
@@ -26,18 +25,22 @@ export default function CompleteProfile() {
   const [phone, setPhone] = useState('');
   const [city, setCity] = useState('islamabad');
   const [nameError, setNameError] = useState<string | null>(null);
+  const [phoneError, setPhoneError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
   async function submit() {
-    if (name.trim().length < 2) return setNameError('Please enter your full name.');
-    setNameError(null);
+    if (saving) return;
+    const badName = name.trim().length < 2;
+    const badPhone = !phoneOk(phone);
+    setNameError(badName ? 'Please enter your full name.' : null);
+    setPhoneError(badPhone ? PHONE_ERROR : null);
+    if (badName || badPhone) return;
     setError(null);
     Keyboard.dismiss();
     setSaving(true);
     try {
-      const user = await completeProfile({ name: name.trim(), phone, role, city });
-      toast(`Welcome, ${user.name.split(' ')[0]}! Your account is ready.`);
+      const user = await completeProfile({ name: name.trim(), phone: phone.trim(), role, city });
       goHomeAfterSignUp(router, user);
     } catch (e: any) {
       setError(e.message);
@@ -60,10 +63,13 @@ export default function CompleteProfile() {
     return () => sub.remove();
   }, []);
 
+  // Opened without a Google sign-in (typed, bookmarked or reloaded address): nothing to finish.
+  if (!params.email) return <Redirect href="/login" />;
+
   return (
     <AuthShell
       title="Finish setting up."
-      subtitle={`Signed in with Google as ${params.email ?? ''}. A few details and you’re in.`}
+      subtitle={`Signed in with Google as ${params.email}. A few details and you’re in.`}
       onBack={cancel}
     >
       <T variant="label" style={styles.sectionLabel}>I’m joining as</T>
@@ -80,6 +86,7 @@ export default function CompleteProfile() {
             if (nameError) setNameError(null);
           }}
           error={nameError}
+          maxLength={80}
           autoCapitalize="words"
           autoComplete="name"
           textContentType="name"
@@ -93,11 +100,17 @@ export default function CompleteProfile() {
           icon="call-outline"
           placeholder="+92 300 0000000"
           value={phone}
-          onChangeText={setPhone}
+          onChangeText={(v) => {
+            setPhone(v);
+            if (phoneError) setPhoneError(null);
+          }}
+          error={phoneError}
+          maxLength={30}
           keyboardType="phone-pad"
           autoComplete="tel"
           textContentType="telephoneNumber"
           returnKeyType="done"
+          onSubmitEditing={submit}
         />
         <CityField value={city} onChange={setCity} />
       </View>

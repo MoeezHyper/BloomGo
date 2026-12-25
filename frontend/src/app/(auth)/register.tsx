@@ -1,17 +1,17 @@
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { ComponentRef, useEffect, useRef, useState } from 'react';
 import { BackHandler, Keyboard, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useAnimatedStyle, withTiming } from 'react-native-reanimated';
 import { AuthShell } from '@/components/AuthShell';
-import { AuthPrompt, EMAIL_RE, FieldHint, FormError, OrDivider, PASSWORD_RULE, passwordOk, StepIndicator } from '@/components/auth/parts';
-import { RolePicker } from '@/components/auth/RoleCard';
+import { AuthPrompt, EMAIL_RE, FieldHint, FormError, OrDivider, PASSWORD_RULE, passwordOk, StepIndicator, TextLink } from '@/components/auth/parts';
+import { RolePicker, SIGN_UP_ROLES } from '@/components/auth/RoleCard';
 import { GoogleButton } from '@/components/GoogleButton';
 import { Animated, Crossfade, EASE_OUT, useReducedMotion } from '@/components/motion';
 import { CityField } from '@/components/pickers';
 import { Button, Input } from '@/components/ui';
 import { useAuth } from '@/context/AuthContext';
-import { useToast } from '@/context/ToastContext';
-import { ROLE_META } from '@/lib/constants';
+import { ApiError } from '@/lib/api';
+import { PHONE_ERROR, phoneOk, ROLE_META } from '@/lib/constants';
 import { goHomeAfterSignUp } from '@/lib/navigation';
 import type { Role } from '@/lib/types';
 import { colors, fonts, motion, space } from '@/theme';
@@ -56,49 +56,79 @@ function MeterBar({ on, color }: { on: boolean; color: string }) {
   );
 }
 
+// Server limits (backend/src/routes/auth.js), so a long entry is never cut off silently.
+const MAX = { name: 80, email: 120, phone: 30 };
+
+// What was typed on the details step, kept when stepping back to change the role and
+// coming forward again (each step is its own screen). Never holds the password.
+const EMPTY_DRAFT = { name: '', email: '', phone: '', city: 'islamabad' };
+let draft = { ...EMPTY_DRAFT };
+
+// Two steps, each its own screen (/register, then /register?step=2&role=…), so the browser's
+// Back button and Android's back gesture both step back through the wizard.
 export default function Register() {
   const router = useRouter();
+  const navigation = useNavigation();
   const { register } = useAuth();
-  const toast = useToast();
-  const [step, setStep] = useState<1 | 2>(1);
-  const [role, setRole] = useState<Role>('customer');
-  const [form, setForm] = useState({ name: '', email: '', phone: '', password: '', city: 'islamabad' });
+  const params = useLocalSearchParams<{ step?: string; role?: string }>();
+  const step: 1 | 2 = params.step === '2' ? 2 : 1;
+  const [role, setRole] = useState<Role>(SIGN_UP_ROLES.includes(params.role as Role) ? (params.role as Role) : 'customer');
+  const [form, setForm] = useState({ ...draft, password: '' });
   const [errors, setErrors] = useState<Record<string, string | null>>({});
   const [loading, setLoading] = useState(false);
+  // The email already has an account: offer to sign in with it instead.
+  const [taken, setTaken] = useState(false);
   const emailRef = useRef<Field>(null);
   const phoneRef = useRef<Field>(null);
   const passwordRef = useRef<Field>(null);
   const set = (k: keyof typeof form) => (v: string) => {
     setForm((f) => ({ ...f, [k]: v }));
+    if (k !== 'password') draft = { ...draft, [k]: v };
     if (errors[k]) setErrors((e) => ({ ...e, [k]: null }));
   };
   const pw = strength(form.password);
+
+  const toDetails = () => router.push({ pathname: '/register', params: { step: '2', role } });
+  // Back to the role choice: the screen underneath when there is one, otherwise (the details
+  // step opened directly, e.g. after a reload) a fresh role step with this role selected.
+  const toRoleStep = () => {
+    const state = navigation.getState();
+    const prev = state?.routes[(state?.index ?? 0) - 1];
+    if (prev?.name === 'register') router.back();
+    else router.replace({ pathname: '/register', params: { role } });
+  };
 
   // Android back on the details step returns to the role choice.
   useEffect(() => {
     if (step !== 2) return;
     const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      setStep(1);
+      toRoleStep();
       return true;
     });
     return () => sub.remove();
-  }, [step]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [step, role]);
 
   async function submit() {
+    if (loading) return;
     const e: Record<string, string> = {};
     if (form.name.trim().length < 2) e.name = 'Please enter your full name.';
     if (!EMAIL_RE.test(form.email.trim())) e.email = 'Enter a valid email address.';
+    if (!phoneOk(form.phone)) e.phone = PHONE_ERROR;
     if (!passwordOk(form.password)) e.password = 'Password must be at least 6 characters with letters and numbers.';
     setErrors(e);
+    setTaken(false);
     if (Object.keys(e).length) return;
     Keyboard.dismiss();
     setLoading(true);
     try {
-      const user = await register({ ...form, email: form.email.trim(), role });
-      toast(`Welcome, ${user.name.split(' ')[0]}! Your account is ready.`);
+      const user = await register({ ...form, name: form.name.trim(), email: form.email.trim(), phone: form.phone.trim(), role });
+      draft = { ...EMPTY_DRAFT };
+      // No toast: the setup screen that opens next welcomes them, and a toast would sit on its heading.
       goHomeAfterSignUp(router, user);
     } catch (err: any) {
       setErrors({ form: err.message });
+      setTaken(err instanceof ApiError && err.status === 409);
     } finally {
       setLoading(false);
     }
@@ -114,7 +144,7 @@ export default function Register() {
         footer={<AuthPrompt prompt="Already have an account?" action="Sign in" onPress={() => router.replace('/login')} />}
       >
         <RolePicker value={role} onChange={setRole} />
-        <Button title="Continue" iconRight="arrow-forward" onPress={() => setStep(2)} style={{ marginTop: space.xxxl }} />
+        <Button title="Continue" iconRight="arrow-forward" onPress={toDetails} style={{ marginTop: space.xxxl }} />
         <OrDivider />
         <GoogleButton role={role} />
       </AuthShell>
@@ -127,7 +157,7 @@ export default function Register() {
       title="Your details."
       subtitle={`Signing up as a ${ROLE_META[role].label.toLowerCase()}. ${role === 'customer' ? 'Your city helps us suggest flowers that suit your climate.' : 'Your city helps home owners nearby find you.'}`}
       aside={<StepIndicator step={2} total={2} />}
-      onBack={() => setStep(1)}
+      onBack={toRoleStep}
       footer={<Text style={styles.terms}>By creating an account you agree to our terms and privacy policy.</Text>}
     >
       <View style={{ gap: space.xl }}>
@@ -138,6 +168,7 @@ export default function Register() {
           value={form.name}
           onChangeText={set('name')}
           error={errors.name}
+          maxLength={MAX.name}
           autoCapitalize="words"
           autoComplete="name"
           textContentType="name"
@@ -153,6 +184,7 @@ export default function Register() {
           value={form.email}
           onChangeText={set('email')}
           error={errors.email}
+          maxLength={MAX.email}
           autoCapitalize="none"
           autoCorrect={false}
           keyboardType="email-address"
@@ -169,6 +201,8 @@ export default function Register() {
           placeholder="+92 300 0000000"
           value={form.phone}
           onChangeText={set('phone')}
+          error={errors.phone}
+          maxLength={MAX.phone}
           keyboardType="phone-pad"
           autoComplete="tel"
           textContentType="telephoneNumber"
@@ -214,6 +248,11 @@ export default function Register() {
       </View>
 
       <FormError message={errors.form} style={{ marginTop: space.xl }} />
+      {taken && (
+        <View style={styles.taken}>
+          <TextLink label="Sign in with this email instead" onPress={() => router.replace({ pathname: '/login', params: { email: form.email.trim() } })} />
+        </View>
+      )}
       <Button title="Create account" onPress={submit} loading={loading} style={{ marginTop: space.xxxl }} />
     </AuthShell>
   );
@@ -225,5 +264,6 @@ const styles = StyleSheet.create({
   bar: { flex: 1, height: 4, borderRadius: 2, backgroundColor: colors.line, overflow: 'hidden' },
   barFill: { height: '100%', borderRadius: 2 },
   meterLabel: { fontFamily: fonts.semibold, fontSize: 13, lineHeight: 18, minWidth: 74, textAlign: 'right' },
+  taken: { alignItems: 'center', marginTop: space.md },
   terms: { fontFamily: fonts.regular, fontSize: 13, lineHeight: 18, color: colors.muted, textAlign: 'center' },
 });

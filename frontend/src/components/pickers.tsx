@@ -35,6 +35,7 @@ export function OptionCard({
     <Tap
       onPress={onPress}
       scaleTo={0.96}
+      hover="chip"
       style={[styles.option, active && styles.optionActive, style]}
       accessibilityRole="button"
       accessibilityLabel={hint ? `${title}, ${hint}` : title}
@@ -44,7 +45,7 @@ export function OptionCard({
         <Ionicons name={icon} size={20} color={active ? colors.white : colors.forest} />
       </View>
       <T variant="bodyStrong" style={{ marginTop: 10 }}>{title}</T>
-      {hint && <T variant="caption">{hint}</T>}
+      {!!hint && <T variant="caption">{hint}</T>}
       {active && (
         <Animated.View entering={presets.enter} style={styles.check}>
           <Ionicons name="checkmark" size={13} color={colors.white} />
@@ -59,8 +60,15 @@ export function CityField({ value, onChange, label = 'City', style }: { value: s
   const [open, setOpen] = useState(false);
   return (
     <View style={style}>
-      {label && <T variant="label" style={{ marginBottom: 8 }}>{label}</T>}
-      <Tap onPress={() => setOpen(true)} style={styles.field} scaleTo={0.99}>
+      {!!label && <T variant="label" style={{ marginBottom: 8 }}>{label}</T>}
+      <Tap
+        onPress={() => setOpen(true)}
+        style={styles.field}
+        scaleTo={0.99}
+        hover="field"
+        accessibilityRole="button"
+        accessibilityLabel={`${label || 'City'}: ${cityName(value)}. Change`}
+      >
         <Ionicons name="location-outline" size={19} color={colors.forest} />
         <T variant="bodyStrong" style={{ flex: 1 }}>{cityName(value)}</T>
         <Ionicons name="chevron-down" size={18} color={colors.muted} />
@@ -115,7 +123,7 @@ export function CitySheet({ visible, value, onClose, onSelect }: { visible: bool
 
   return (
     <Sheet visible={visible} onClose={onClose} title="Choose your city">
-      <Tap onPress={useLocation} style={styles.locate} scaleTo={0.98}>
+      <Tap onPress={useLocation} style={styles.locate} scaleTo={0.98} disabled={locating} accessibilityRole="button" accessibilityState={{ busy: locating }}>
         {locating ? <ActivityIndicator color={colors.forest} /> : <Ionicons name="navigate" size={18} color={colors.forest} />}
         <T variant="bodyStrong" color={colors.forest}>Use my current location</T>
       </Tap>
@@ -133,6 +141,7 @@ export function CitySheet({ visible, value, onClose, onSelect }: { visible: bool
               key={c.id}
               onPress={() => onSelect(c.id)}
               scaleTo={0.95}
+              hover="chip"
               style={[styles.cityChip, active && { backgroundColor: colors.forest, borderColor: colors.forest }]}
               accessibilityRole="button"
               accessibilityState={{ selected: active }}
@@ -177,6 +186,7 @@ export function Segmented<K extends string>({ options, value, onChange, style }:
             key={o.key}
             onPress={() => onChange(o.key)}
             scaleTo={0.97}
+            hover={active ? 'none' : 'clear'}
             style={[styles.segItem, active && seg === 0 && styles.segActive]}
             accessibilityRole="tab"
             accessibilityState={{ selected: active }}
@@ -248,7 +258,7 @@ const styles = StyleSheet.create({
   optionActive: { borderColor: colors.forest, backgroundColor: '#F7FAF5' },
   optionIcon: { width: 40, height: 40, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
   check: { position: 'absolute', top: 12, right: 12, width: 22, height: 22, borderRadius: 11, backgroundColor: colors.forest, alignItems: 'center', justifyContent: 'center' },
-  field: { height: 54, borderRadius: radius.md, borderWidth: 1.2, borderColor: colors.lineStrong, backgroundColor: colors.surface, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  field: { height: 54, borderRadius: radius.md, borderWidth: 1.2, borderColor: colors.inputBorder, backgroundColor: colors.surface, paddingHorizontal: 16, flexDirection: 'row', alignItems: 'center', gap: 10 },
   note: { flexDirection: 'row', alignItems: 'center', gap: 8, padding: 12, borderRadius: 12, backgroundColor: colors.dangerSoft, marginBottom: 12 },
   locate: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 16, borderRadius: radius.md, backgroundColor: colors.sageSoft, marginBottom: 12 },
   cityChip: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.lineStrong, backgroundColor: colors.surface },

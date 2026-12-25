@@ -1,5 +1,5 @@
 import { Ionicons } from '@expo/vector-icons';
-import { StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
 import { ZoomIn } from 'react-native-reanimated';
 import { Animated, EASE_OUT, Rise } from '@/components/motion';
 import { Tap } from '@/components/ui';
@@ -26,6 +26,8 @@ export function RoleCard({ role, selected, onPress }: { role: Role; selected: bo
       scaleTo={0.985}
       accessibilityRole="radio"
       accessibilityState={{ checked: selected }}
+      // React Native Web does not turn accessibilityState into aria-checked; screen readers need it.
+      aria-checked={Platform.OS === 'web' ? selected : undefined}
       accessibilityLabel={`${m.label}. ${DESCRIPTION[role] ?? m.blurb}`}
       style={[styles.card, selected && styles.cardOn]}
     >

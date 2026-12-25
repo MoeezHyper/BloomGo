@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const express = require('express');
 const User = require('../models/User');
 const { requireAuth, SUSPENDED } = require('../middleware/auth');
-const { PUBLIC_ROLES, EMAIL_RE, publicUser, passwordProblem, trimStr } = require('../utils');
+const { PUBLIC_ROLES, EMAIL_RE, publicUser, passwordProblem, trimStr, profilePhone, PHONE_ERROR } = require('../utils');
 const { cityById } = require('../data/cities');
 const { hashPassword, checkPassword, burnTime, verifyTicket } = require('../services/tokens');
 const { createUser, session } = require('../services/accounts');
@@ -47,14 +47,14 @@ function noteFailure(email) {
 router.post('/register', async (req, res) => {
   const name = trimStr(req.body.name, 80);
   const email = normEmail(req.body.email);
-  const phone = trimStr(req.body.phone, 30);
+  const phone = profilePhone(req.body.phone);
   const { password, role = 'customer', city = 'islamabad' } = req.body;
 
   if (name.length < 2) return res.status(400).json({ error: 'Please enter your full name.' });
   if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'Please enter a valid email address.' });
   const pwErr = passwordProblem(password);
   if (pwErr) return res.status(400).json({ error: pwErr });
-  const err = profileProblem({ name, role, city });
+  const err = profileProblem({ name, role, city }) || (phone === null && PHONE_ERROR);
   if (err) return res.status(400).json({ error: err });
   if (await User.exists({ email })) return res.status(409).json({ error: EXISTS });
 
@@ -73,12 +73,11 @@ router.post('/login', async (req, res) => {
   if (!email || typeof password !== 'string' || !password) return res.status(400).json({ error: 'Please enter your email and password.' });
   if (tooManyFailures(email)) return res.status(429).json({ error: 'Too many sign-in attempts. Please wait 15 minutes and try again.' });
 
+  // Counted before the slow password check, so guesses sent at the same time can't slip past the limit.
+  noteFailure(email);
   const user = await User.findOne({ email });
   const ok = user?.passwordHash ? await checkPassword(password, user.passwordHash) : await burnTime(password);
-  if (!ok) {
-    noteFailure(email);
-    return res.status(401).json({ error: 'Incorrect email or password.' });
-  }
+  if (!ok) return res.status(401).json({ error: 'Incorrect email or password.' });
   failures.delete(email);
   if (user.status === 'suspended') return res.status(403).json({ error: SUSPENDED });
   user.lastLoginAt = new Date();
@@ -146,16 +145,20 @@ router.post('/reset-password', async (req, res) => {
   const pwErr = passwordProblem(password);
   if (pwErr) return res.status(400).json({ error: pwErr });
 
-  const user = await User.findOne({ email });
+  let user = await User.findOne({ email });
   if (!user || !user.resetCodeHash) return res.status(400).json({ error: 'That code is incorrect or has expired. Request a new one.' });
   if (!user.resetCodeExpires || user.resetCodeExpires.getTime() < Date.now()) {
     return res.status(400).json({ error: 'This code has expired. Request a new one.' });
   }
-  if (user.resetAttempts >= MAX_CODE_ATTEMPTS) return res.status(429).json({ error: 'Too many wrong codes. Request a new one.' });
+  // Each try is claimed before the slow check, so guesses sent at the same time can't share one.
+  user = await User.findOneAndUpdate(
+    { _id: user._id, resetCodeHash: user.resetCodeHash, resetAttempts: { $not: { $gte: MAX_CODE_ATTEMPTS } } },
+    { $inc: { resetAttempts: 1 } },
+    { returnDocument: 'after' }
+  );
+  if (!user) return res.status(429).json({ error: 'Too many wrong codes. Request a new one.' });
 
   if (!(await checkPassword(code, user.resetCodeHash))) {
-    user.resetAttempts += 1;
-    await user.save();
     const left = MAX_CODE_ATTEMPTS - user.resetAttempts;
     return res.status(400).json({
       error: left > 0 ? `That code is incorrect. ${left} ${left === 1 ? 'try' : 'tries'} left.` : 'Too many wrong codes. Request a new one.',
@@ -180,10 +183,10 @@ router.post('/complete-profile', async (req, res) => {
   if (!google) return res.status(401).json({ error: 'Your Google sign-in expired. Please continue with Google again.' });
   const email = String(google.email || '').toLowerCase();
   const name = trimStr(req.body.name, 80) || trimStr(google.name, 80);
-  const phone = trimStr(req.body.phone, 30);
+  const phone = profilePhone(req.body.phone);
   const { role = 'customer', city = 'islamabad' } = req.body;
   if (!EMAIL_RE.test(email)) return res.status(400).json({ error: 'This Google account has no email address.' });
-  const err = profileProblem({ name, role, city });
+  const err = profileProblem({ name, role, city }) || (phone === null && PHONE_ERROR);
   if (err) return res.status(400).json({ error: err });
 
   // Finished in another tab already, or the email signed up meanwhile: link and sign in.

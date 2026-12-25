@@ -21,7 +21,14 @@
       "softwareKeyboardLayoutMode": "resize"
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "name": "Smart Home Gardening and Decoration System",
+      "shortName": "Smart Home Gardening",
+      "description": "Flowers for your city and season, garden visits, ceremony decor and bouquets.",
+      "themeColor": "#163824",
+      "backgroundColor": "#FAF7F2",
+      "output": "single",
+      "bundler": "metro"
     },
     "plugins": [
       "expo-router",
@@ -47,6 +54,6 @@
       "expo-web-browser"
     ],
     "scheme": "smarthomegardening",
-    "backgroundColor": "#FAF7F0"
+    "backgroundColor": "#FAF7F2"
   }
 }

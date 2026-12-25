@@ -1,9 +1,10 @@
 // Bouquet & Gift Builder: types, formatting helpers, the catalog cache and the checkout draft.
 import type { Ionicons } from '@expo/vector-icons';
 import { useCallback, useEffect, useState } from 'react';
+import { Platform } from 'react-native';
 import { colors } from '@/theme';
 import { api } from './api';
-import { cacheKey, fetchCached, readCache, writeCache } from './cache';
+import { cacheKey, fetchCached, getCacheScope, readCache, writeCache } from './cache';
 
 type IconName = keyof typeof Ionicons.glyphMap;
 
@@ -279,10 +280,6 @@ function fetchGiftCatalog(force = false): Promise<Catalog> {
   return catalogLoad;
 }
 
-export const prefetchGiftCatalog = () => {
-  fetchGiftCatalog().catch(() => {});
-};
-
 export function useGiftCatalog() {
   const [catalog, setCatalog] = useState<Catalog | null>(catalogCache);
   const [error, setError] = useState<string | null>(null);
@@ -324,11 +321,153 @@ export interface GiftDraft {
   title: string;
 }
 
-let draft: GiftDraft | null = null;
+// Kept in memory; in the browser it is also mirrored to sessionStorage so that reloading the
+// checkout (or the builder) brings the bouquet back. Cleared once the order is placed.
+const DRAFT_KEY = 'gifts.draft';
+const FORM_KEY = 'gifts.checkoutForm';
+const BUILDER_KEY = 'gifts.builder';
+
+function webStore(): Storage | null {
+  if (Platform.OS !== 'web') return null;
+  try {
+    return typeof window !== 'undefined' ? window.sessionStorage : null;
+  } catch {
+    return null;
+  }
+}
+function readStored<T>(key: string): T | null {
+  try {
+    const raw = webStore()?.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : null;
+  } catch {
+    return null;
+  }
+}
+function writeStored(key: string, value: unknown) {
+  try {
+    const s = webStore();
+    if (!s) return;
+    if (value == null) s.removeItem(key);
+    else s.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage full or blocked (private mode): the in-memory copy still works.
+  }
+}
+const validDraft = (d: any): d is GiftDraft => !!d && typeof d === 'object' && !!d.design && Array.isArray(d.design.lines) && typeof d.title === 'string';
+
+// Tied to the signed-in account, so someone else signing in on the same tab doesn't inherit it.
+let draft: { owner: string; draft: GiftDraft } | null = null;
 export const setGiftDraft = (d: GiftDraft | null) => {
-  draft = d;
+  draft = d ? { owner: getCacheScope(), draft: d } : null;
+  writeStored(DRAFT_KEY, draft);
 };
-export const getGiftDraft = () => draft;
+export const getGiftDraft = (): GiftDraft | null => {
+  const owner = getCacheScope();
+  if (!draft) {
+    const stored = readStored<{ owner: string; draft: GiftDraft }>(DRAFT_KEY);
+    draft = stored && validDraft(stored.draft) ? stored : null;
+  }
+  return draft && draft.owner === owner ? draft.draft : null;
+};
+
+// What has been typed at checkout (card, recipient, address, slot), so going back to tweak the
+// bouquet, or reloading the page, doesn't lose it. Tied to the signed-in account.
+export interface CheckoutForm {
+  owner: string;
+  cardOn: boolean;
+  card: { style: string; to: string; message: string; from: string };
+  recipient: { name: string; phone: string };
+  addressId: string;
+  address: { line1: string; area: string; city: string; notes: string };
+  date: string | null;
+  win: WindowKey | null;
+  surprise: boolean;
+  addOns: string[];
+  requestKey?: string;
+}
+let form: CheckoutForm | null = null;
+export const saveCheckoutForm = (f: CheckoutForm | null) => {
+  form = f;
+  writeStored(FORM_KEY, f);
+};
+export const getCheckoutForm = (owner: string | undefined): CheckoutForm | null => {
+  const f = form ?? readStored<CheckoutForm>(FORM_KEY);
+  return f && owner && f.owner === owner && f.card && f.recipient && f.address ? f : null;
+};
+
+// Sent with an order so that a retry (after a lost reply, say) returns the order already placed
+// instead of placing a second one. Kept with the checkout form until the order goes through.
+export const newRequestKey = () => `${Date.now().toString(36)}-${[1, 2].map(() => Math.random().toString(36).slice(2, 12)).join('')}`;
+
+export interface OrderRequest {
+  design: Design;
+  card: GiftCard | null;
+  addOns: string[];
+  recipient: { name: string; phone: string };
+  address: { line1: string; area: string; city: string; notes?: string };
+  delivery: { date: string; window: WindowKey };
+  surprise: boolean;
+}
+
+// True when a placed order is what was just asked for (spacing and phone format aside).
+export function sameOrder(o: GiftOrder, r: OrderRequest) {
+  const sig = (x: OrderRequest | GiftOrder) =>
+    JSON.stringify([
+      x.recipient.name.trim(),
+      x.recipient.phone.replace(/\D/g, '').slice(-10),
+      x.address.line1.trim(),
+      x.address.area.trim(),
+      x.address.city,
+      (x.address.notes ?? '').trim(),
+      x.delivery.date,
+      x.delivery.window,
+      x.surprise,
+      [...x.addOns].sort(),
+      x.card && [x.card.style, x.card.to.trim(), x.card.message.trim(), x.card.from.trim()],
+    ]);
+  return sameDesign(o.design, r.design) && sig(o) === sig(r);
+}
+
+// The bouquet being designed, restored only when the browser reloads the builder itself.
+export interface BuilderDraft {
+  owner: string;
+  source: string;
+  design: Design;
+  name: string;
+  savedId: string | null;
+  origin: { template: string | null; title: string; design?: Design };
+  base?: DesignBase | null;
+}
+// What the builder started from or last saved. Anything different is unsaved work.
+export interface DesignBase {
+  design: Design;
+  name: string;
+}
+export const saveBuilderDraft = (d: BuilderDraft | null) => writeStored(BUILDER_KEY, d);
+let builderRestoreUsed = false;
+export function takeBuilderDraft(owner: string | undefined, source: string): BuilderDraft | null {
+  if (builderRestoreUsed || Platform.OS !== 'web') return null;
+  builderRestoreUsed = true;
+  try {
+    // Only when this very page was reloaded (not a reload elsewhere followed by a visit here).
+    const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+    if (nav?.type !== 'reload' || new URL(nav.name).pathname !== window.location.pathname) return null;
+  } catch {
+    return null;
+  }
+  const d = readStored<BuilderDraft>(BUILDER_KEY);
+  return d && owner && d.owner === owner && d.source === source && d.design && Array.isArray(d.design.lines) ? d : null;
+}
+
+// After an order is placed nothing of it should come back.
+let ordersPlaced = 0;
+export const giftOrdersPlaced = () => ordersPlaced;
+export function clearGiftDrafts() {
+  ordersPlaced++;
+  setGiftDraft(null);
+  saveCheckoutForm(null);
+  saveBuilderDraft(null);
+}
 
 export const DEFAULT_DESIGN: Design = {
   lines: [

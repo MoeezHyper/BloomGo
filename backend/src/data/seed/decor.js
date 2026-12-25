@@ -4,15 +4,13 @@
 const DecorPlan = require('../../models/DecorPlan');
 const DecorRequest = require('../../models/DecorRequest');
 const { readInput, suggestThemes, estimate } = require('../../services/decorPlanner');
+const { pkToday } = require('../../utils');
 
 const DAY = 86400000;
 
-// A date `days` from today at `hour`:00 local time.
-function at(days, hour) {
-  const d = new Date(Date.now() + days * DAY);
-  d.setHours(hour, 0, 0, 0);
-  return d;
-}
+// A date `days` from today at `hour`:00 Pakistan time.
+const at = (days, hour) => new Date(Date.parse(`${pkToday(Date.now() + days * DAY)}T00:00:00+05:00`) + hour * 3600000);
+
 
 function makePlan(customer, input) {
   const { value: v, error } = readInput(input, 'full');

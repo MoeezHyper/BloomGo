@@ -1254,7 +1254,13 @@ const F = [
   },
 ];
 
-const FLOWERS = F.map((f, i) => ({ id: i + 1, image: `/images/flowers/${f.slug}.jpg`, ...f }));
+// Nectar-rich flowers that bees and butterflies visit.
+const POLLINATORS = new Set([
+  'sunflower', 'marigold', 'zinnia', 'cosmos', 'lavender', 'salvia', 'verbena', 'hibiscus', 'ixora', 'nasturtium', 'calendula',
+  'sweet-pea', 'snapdragon', 'hollyhock', 'portulaca', 'gazania', 'dahlia', 'poppy', 'daisy', 'morning-glory',
+]);
+
+const FLOWERS = F.map((f, i) => ({ id: i + 1, image: `/images/flowers/${f.slug}.jpg`, pollinators: POLLINATORS.has(f.slug), ...f }));
 
 const flowerBySlug = (slug) => FLOWERS.find((f) => f.slug === slug);
 

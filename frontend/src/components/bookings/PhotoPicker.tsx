@@ -1,39 +1,47 @@
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
+import { Dispatch, SetStateAction, useState } from 'react';
+import { ActivityIndicator, Platform, Pressable, StyleSheet, View } from 'react-native';
 import { LayoutAnimationConfig } from 'react-native-reanimated';
 import { Animated, presets, Skeleton } from '@/components/motion';
 import { Img, T, Tap } from '@/components/ui';
-import { useToast } from '@/context/ToastContext';
-import { api } from '@/lib/api';
+import { useWide } from '@/hooks/useWide';
+import { api, appendPhoto } from '@/lib/api';
 import { colors, fonts, radius } from '@/theme';
+import { Note } from './parts';
 
 export const MAX_PHOTOS = 4;
 
+const WRONG_TYPE = 'Please choose JPEG, PNG or WebP photos.';
+
 // Garden photos: taken with the camera or chosen from the gallery, uploaded straight away.
-export function PhotoPicker({ photos, onChange, onBusy }: { photos: string[]; onChange: (p: string[]) => void; onBusy?: (busy: boolean) => void }) {
-  const toast = useToast();
+// `onChange` is a state setter: an upload adds to the photos there are when it finishes, so one
+// removed meanwhile stays removed. Problems show under the photos, not as a toast, which would
+// cover the booking footer in a desktop browser.
+export function PhotoPicker({ photos, onChange, onBusy }: { photos: string[]; onChange: Dispatch<SetStateAction<string[]>>; onBusy?: (busy: boolean) => void }) {
   const [uploading, setUploading] = useState(0);
+  const [problem, setProblem] = useState<{ text: string; tone: 'info' | 'error' } | null>(null);
+  const fail = (text: string) => setProblem({ text, tone: 'error' });
+  // In a desktop browser "Take photo" would just open the same file chooser, so only one button shows.
+  const wide = useWide();
   const room = MAX_PHOTOS - photos.length - uploading;
 
   async function upload(assets: ImagePicker.ImagePickerAsset[]) {
     const picked = assets.slice(0, room);
     if (!picked.length) return;
-    if (assets.length > picked.length) toast(`Only ${MAX_PHOTOS} photos can be added.`, 'info');
+    if (assets.length > picked.length) setProblem({ text: `Only ${MAX_PHOTOS} photos can be added, so the rest were left out.`, tone: 'info' });
     const form = new FormData();
-    picked.forEach((a, i) => {
-      const type = a.mimeType || 'image/jpeg';
-      const ext = type.split('/')[1] || 'jpg';
-      form.append('photos', { uri: a.uri, name: a.fileName || `garden-${Date.now()}-${i}.${ext}`, type } as any);
-    });
     setUploading(picked.length);
     onBusy?.(true);
     try {
+      for (const [i, a] of picked.entries()) {
+        const ext = (a.mimeType || 'image/jpeg').split('/')[1] || 'jpg';
+        await appendPhoto(form, 'photos', a, a.fileName || `garden-${Date.now()}-${i}.${ext}`);
+      }
       const r = await api<{ photos: string[] }>('/bookings/photos', { method: 'POST', body: form });
-      onChange([...photos, ...r.photos].slice(0, MAX_PHOTOS));
+      onChange((now) => [...now, ...r.photos].slice(0, MAX_PHOTOS));
     } catch (e: any) {
-      toast(e.message, 'error');
+      fail(e.message);
     } finally {
       setUploading(0);
       onBusy?.(false);
@@ -41,15 +49,27 @@ export function PhotoPicker({ photos, onChange, onBusy }: { photos: string[]; on
   }
 
   async function fromCamera() {
-    const perm = await ImagePicker.requestCameraPermissionsAsync();
-    if (!perm.granted) return toast('Camera permission is needed to take a photo.', 'error');
-    const r = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.7 });
-    if (!r.canceled) upload(r.assets);
+    setProblem(null);
+    try {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) return fail('Camera permission is needed to take a photo.');
+      const r = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.7 });
+      if (!r.canceled) upload(r.assets);
+    } catch {
+      // Phone browsers open a file chooser here, which can return other files.
+      fail(Platform.OS === 'web' ? WRONG_TYPE : 'The camera couldn’t be opened. Please try again or choose a photo from your gallery.');
+    }
   }
 
   async function fromGallery() {
-    const r = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7, allowsMultipleSelection: true, selectionLimit: Math.max(1, room) });
-    if (!r.canceled) upload(r.assets);
+    setProblem(null);
+    try {
+      const r = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.7, allowsMultipleSelection: true, selectionLimit: Math.max(1, room) });
+      if (!r.canceled) upload(r.assets);
+    } catch {
+      // A browser's file chooser can still pick other files (e.g. "All files"); the picker rejects those.
+      fail(WRONG_TYPE);
+    }
   }
 
   return (
@@ -63,7 +83,10 @@ export function PhotoPicker({ photos, onChange, onBusy }: { photos: string[]; on
             <Animated.View key={p} entering={presets.enter} exiting={presets.exit} layout={presets.layout} style={styles.tile}>
               <Img src={p} style={StyleSheet.absoluteFill} transition={150} accessibilityLabel={`Garden photo ${i + 1}`} />
               <Pressable
-                onPress={() => onChange(photos.filter((x) => x !== p))}
+                onPress={() => {
+                  setProblem(null);
+                  onChange((now) => now.filter((x) => x !== p));
+                }}
                 hitSlop={10}
                 style={styles.remove}
                 accessibilityRole="button"
@@ -85,18 +108,21 @@ export function PhotoPicker({ photos, onChange, onBusy }: { photos: string[]; on
       </LayoutAnimationConfig>
       {room > 0 ? (
         <View style={{ flexDirection: 'row', gap: 10, marginTop: photos.length || uploading ? 12 : 0 }}>
-          <Tap onPress={fromCamera} disabled={uploading > 0} style={styles.add} scaleTo={0.97}>
-            <Ionicons name="camera-outline" size={20} color={colors.forest} />
-            <T style={styles.addText}>Take photo</T>
-          </Tap>
+          {!wide && (
+            <Tap onPress={fromCamera} disabled={uploading > 0} style={styles.add} scaleTo={0.97}>
+              <Ionicons name="camera-outline" size={20} color={colors.forest} />
+              <T style={styles.addText}>Take photo</T>
+            </Tap>
+          )}
           <Tap onPress={fromGallery} disabled={uploading > 0} style={styles.add} scaleTo={0.97}>
             <Ionicons name="images-outline" size={20} color={colors.forest} />
-            <T style={styles.addText}>From gallery</T>
+            <T style={styles.addText}>{wide ? 'Choose photos' : 'From gallery'}</T>
           </Tap>
         </View>
       ) : (
         <T variant="caption" color={colors.text} style={{ marginTop: 10 }}>You’ve added the maximum of {MAX_PHOTOS} photos.</T>
       )}
+      {problem && <Note tone={problem.tone} text={problem.text} style={{ marginTop: 10 }} />}
       <T variant="caption" style={{ marginTop: 8 }}>
         <T variant="caption" color={colors.text} style={{ fontFamily: fonts.semibold }}>{photos.length}/{MAX_PHOTOS} photos</T> · JPEG, PNG or WebP up to 6 MB each
       </T>

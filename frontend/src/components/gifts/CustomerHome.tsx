@@ -1,30 +1,36 @@
 // Home owner view of /gifts: build your own, ready templates, saved designs, upcoming deliveries.
 import { Ionicons } from '@expo/vector-icons';
 import { useFocusEffect, useRouter } from 'expo-router';
-import { useCallback, useRef, useState } from 'react';
-import { Alert, ScrollView, StyleSheet, useWindowDimensions, View } from 'react-native';
+import { ReactNode, useCallback, useRef, useState } from 'react';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { Gutter, Page, TopBar } from '@/components/layout';
 import { Animated, Crossfade, presets, Rise } from '@/components/motion';
 import { Button, Card, Chip, EmptyState, ErrorState, FadeIn, IconButton, Loading, SectionHeader, T } from '@/components/ui';
 import { useToast } from '@/context/ToastContext';
 import { useFetch } from '@/hooks/useFetch';
+import { useContentWidth, useWide } from '@/hooks/useWide';
 import { api } from '@/lib/api';
 import { prefetch } from '@/lib/cache';
 import { DEFAULT_DESIGN, GiftOrder, SavedDesign, seedTemplate, Template, useGiftCatalog } from '@/lib/gifts';
 import { colors, radius, space } from '@/theme';
+import { showAlert } from '@/lib/alert';
 import { BouquetPreview } from './BouquetPreview';
 import { BouquetTile, OrderRow } from './parts';
 
 export function CustomerHome() {
   const router = useRouter();
   const toast = useToast();
-  const { width } = useWindowDimensions();
   const [occasion, setOccasion] = useState<string | null>(null);
   const { catalog } = useGiftCatalog();
   const templates = useFetch<{ items: Template[] }>('/gifts/templates', { occasion });
   const designs = useFetch<{ items: SavedDesign[] }>('/gifts/designs');
   const upcoming = useFetch<{ items: GiftOrder[] }>('/gifts/orders', { scope: 'upcoming' });
-  const tileW = (width - space.gutter * 2 - 14) / 2;
+  // On a wide browser window the page sits in the centred column beside the sidebar, so the
+  // template grid is sized to that column (three across) rather than the whole window.
+  const wide = useWide();
+  const columnW = useContentWidth();
+  const perRow = wide ? 3 : 2;
+  const tileW = Math.floor((columnW - space.gutter * 2 - 14 * (perRow - 1)) / perRow);
   // Which occasion the templates on screen belong to. While a new occasion loads, the previous
   // grid stays up (no skeleton flash) and the cross-fade runs only once the new list arrives.
   const [shownTemplates, setShownTemplates] = useState({ data: templates.data, occasion });
@@ -54,7 +60,7 @@ export function CustomerHome() {
   }
 
   function removeDesign(d: SavedDesign) {
-    Alert.alert('Delete this design?', `“${d.name}” will be removed from your saved designs.`, [
+    showAlert('Delete this design?', `“${d.name}” will be removed from your saved designs.`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
@@ -76,10 +82,11 @@ export function CustomerHome() {
 
   return (
     <Page refreshing={refreshing} onRefresh={refreshAll}>
-      <TopBar right={<IconButton icon="receipt-outline" onPress={() => router.push('/gifts/orders')} />} />
+      {/* Desktop: the page's own order links are enough; a lone icon only pushes the heading down. */}
+      <TopBar right={wide ? undefined : <IconButton icon="receipt-outline" onPress={() => router.push('/gifts/orders')} accessibilityLabel="My bouquet orders" />} />
       <Gutter>
         <T variant="eyebrow">Bouquets & gifts</T>
-        <T variant="display" style={{ marginTop: 6 }}>Send something lovely</T>
+        <T variant="display" style={{ marginTop: 6 }}>Send something lovely.</T>
         <T variant="body" color={colors.muted} style={{ marginTop: 8 }}>
           Design a bouquet stem by stem or pick a ready-made one, add a card and choose when it arrives.
         </T>
@@ -113,12 +120,12 @@ export function CustomerHome() {
 
         <SectionHeader eyebrow="Ready templates" title="Ready-made bouquets" style={{ marginTop: 30 }} />
       </Gutter>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.gutter, gap: 8 }}>
+      <Shelf wrap={wide} gap={8}>
         <Chip label="All" active={!occasion} onPress={() => setOccasion(null)} />
         {(catalog?.occasions ?? []).map((o) => (
           <Chip key={o} label={o} active={occasion === o} onPress={() => setOccasion(occasion === o ? null : o)} />
         ))}
-      </ScrollView>
+      </Shelf>
       <Gutter style={{ marginTop: 16 }}>
         {templates.loading && !templates.data ? (
           <Loading variant="grid" count={4} />
@@ -129,7 +136,7 @@ export function CustomerHome() {
         ) : (
           // Switching occasion cross-fades the grid (keyed on the occasion the data belongs to);
           // bouquets new to the list rise in.
-          <Crossfade contentKey={shownTemplates.occasion ?? 'all'} style={styles.grid}>
+          <Crossfade contentKey={shownTemplates.occasion ?? 'all'} style={[styles.grid, wide && styles.gridWide]}>
             {templates.data.items.map((t, i) => (
               <Rise key={t.slug} index={i}>
                 <BouquetTile
@@ -170,7 +177,7 @@ export function CustomerHome() {
           </Card>
         </Gutter>
       ) : (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.gutter, gap: 14 }}>
+        <Shelf wrap={wide}>
           {designs.data.items.map((d, i) => (
             <Animated.View key={d.id} entering={presets.enter} exiting={presets.exit} layout={presets.layout}>
               <BouquetTile
@@ -186,7 +193,7 @@ export function CustomerHome() {
               />
             </Animated.View>
           ))}
-        </ScrollView>
+        </Shelf>
       )}
       <Gutter style={{ marginTop: 28 }}>
         <Card onPress={() => router.push('/gifts/orders')} style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
@@ -204,9 +211,23 @@ export function CustomerHome() {
   );
 }
 
+// Occasion chips and saved designs: a sideways row on phones. A mouse can't easily scroll
+// sideways, so wide browser windows wrap them onto as many rows as they need.
+function Shelf({ wrap, gap = 14, children }: { wrap: boolean; gap?: number; children: ReactNode }) {
+  if (wrap) return <View style={[styles.shelfWrap, { columnGap: gap, rowGap: gap === 14 ? 22 : gap }]}>{children}</View>;
+  return (
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ paddingHorizontal: space.gutter, gap }}>
+      {children}
+    </ScrollView>
+  );
+}
+
 const styles = StyleSheet.create({
   hero: { marginTop: 22, backgroundColor: colors.forest, borderRadius: radius.xl, padding: 20, paddingRight: 8, flexDirection: 'row', alignItems: 'center', gap: 12, overflow: 'hidden' },
   heroArt: { width: 128, height: 150, alignItems: 'center', justifyContent: 'center', borderRadius: 64, backgroundColor: 'rgba(255,255,255,0.08)' },
   grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', rowGap: 22 },
+  // Three across: a short last row stays left-aligned instead of spreading out.
+  gridWide: { justifyContent: 'flex-start', columnGap: 14 },
+  shelfWrap: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: space.gutter },
   emptyIcon: { width: 44, height: 44, borderRadius: 14, backgroundColor: colors.sageSoft, alignItems: 'center', justifyContent: 'center' },
 });

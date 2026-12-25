@@ -4,7 +4,6 @@ import type { Role } from './types';
 type IconName = keyof typeof Ionicons.glyphMap;
 
 export const APP_NAME = 'Smart Home Gardening and Decoration System';
-export const APP_SHORT = 'Smart Home Gardening';
 
 export const CITIES = [
   { id: 'lahore', name: 'Lahore' },
@@ -22,6 +21,7 @@ export const CITIES = [
   { id: 'swat', name: 'Swat' },
   { id: 'murree', name: 'Murree' },
   { id: 'gilgit', name: 'Gilgit' },
+  { id: 'skardu', name: 'Skardu' },
   { id: 'gwadar', name: 'Gwadar' },
 ];
 export const cityName = (id?: string | null) => CITIES.find((c) => c.id === id)?.name ?? 'Islamabad';
@@ -74,19 +74,19 @@ export const DEMO_ACCOUNTS = [
   { label: 'Admin', email: 'admin@shgds.app', password: 'Admin1', icon: 'shield-checkmark-outline' as IconName },
 ];
 
+// Phone numbers in profiles: a Pakistani mobile or landline, or a number abroad with its country
+// code. The same rule as the server (backend/src/utils.js, profilePhone). Empty is fine: optional.
+export const PHONE_ERROR = 'Please enter a valid phone number, for example 0300 1234567.';
+export function phoneOk(v: string) {
+  const digits = v.replace(/[\s\-().]/g, '');
+  return !v.trim() || /^(?:\+92|0092|92|0)?3\d{9}$/.test(digits) || /^(?:\+92|0092|0)[124-9]\d{8,9}$/.test(digits) || /^\+(?!92)[1-9]\d{7,14}$/.test(digits);
+}
+
 export const homeFor = (role: Role) => (role === 'customer' ? '/customer' : role === 'admin' ? '/admin' : '/pro');
 
 export function greeting() {
   const h = new Date().getHours();
-  if (h < 12) return 'Good morning';
-  if (h < 17) return 'Good afternoon';
+  if (h >= 5 && h < 12) return 'Good morning';
+  if (h >= 12 && h < 17) return 'Good afternoon';
   return 'Good evening';
 }
-
-export const initials = (name = '') =>
-  name
-    .split(' ')
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((p) => p[0]!.toUpperCase())
-    .join('');
