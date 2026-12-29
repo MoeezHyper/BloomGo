@@ -29,7 +29,7 @@ All prices are in Pakistani rupees (for example Rs 4,500). The default city ever
 │       └── scripts/      localMongo (local database), reset (npm run reset-db)
 ├── frontend/             Expo SDK 58 app (Expo Router, TypeScript)
 │   └── src/              app/ (one file per screen), components/, screens/, context/, hooks/, lib/
-├── scripts/dev.js        Starts emulator + MongoDB + API + Expo with one command
+├── scripts/              setup.js (npm run setup), dev.js (npm start: emulator + MongoDB + API + web app + Expo), shared.js
 └── .mongo-data/          Local database files (created on first run, git-ignored)
 ```
 
@@ -41,9 +41,9 @@ All prices are in Pakistani rupees (for example Rs 4,500). The default city ever
    - **Android Studio** from [developer.android.com/studio](https://developer.android.com/studio). On first launch let it install the Android SDK. Then open **Device Manager → Create virtual device**, pick **Pixel 7a**, choose the **API 35** system image (download it if asked) and finish. Start it once from Device Manager to check it boots, then close it.
    - MongoDB does **not** need to be installed (see [Database](#database-mongodb)).
 2. **Get the code**: `git clone <repo-url>` and `cd` into the folder (or copy the project folder over).
-3. **Install packages** from the project folder: `npm install`. This installs the root, `backend/` and `frontend/` packages in one go.
-4. **Create `backend/.env`**: copy `backend/.env.example` to `backend/.env` (PowerShell: `Copy-Item backend/.env.example backend/.env`, bash: `cp backend/.env.example backend/.env`). Every setting is optional for local use; fill in SMTP and Google keys when you want real emails and real Google sign-in (see below). If you have a `.env` from the old PC, copy that instead.
-5. **Start everything**: `npm start` (or double-click `Start_Server.bat`). The first run downloads MongoDB once and installs Expo Go on the emulator, so give it a few minutes.
+3. **Set up the project** from the project folder: `npm run setup`. It installs the packages, creates `backend/.env`, downloads the local MongoDB and checks the Android tools, then tells you if anything is missing. It is safe to run again: it never overwrites `backend/.env` or your data.
+4. **Optional keys**: every setting in `backend/.env` is optional for local use. Fill in SMTP and Google keys when you want real emails and real Google sign-in (see below), or copy `backend/.env` from the old PC. It is not in Git because it holds secrets.
+5. **Start everything**: `npm start` (or double-click `Start_Server.bat`). The first run installs Expo Go on the emulator, so give it a few minutes. This starts everything: database, API, Android app and web app (http://localhost:4000). On a PC without Android Studio use `npm run web` for the web app only.
 6. Sign in with a [demo account](#demo-accounts).
 
 If `npm start` can't find the Android SDK, set `ANDROID_HOME` to the SDK folder (on Windows the default is `%LOCALAPPDATA%\Android\Sdk`) and open a new terminal.
@@ -58,7 +58,8 @@ npm start    # (or: npm run dev, or double-click Start_Server.bat)
 1. Use a connected device, or boot your first Android emulator (to pick one: `$env:AVD="Pixel_7a"; npm start` in PowerShell, or `AVD=Pixel_7a npm start` in bash).
 2. Start a **local MongoDB** on port 27017 with its data in `.mongo-data/`. The first run downloads the MongoDB server once (a few hundred MB, cached afterwards) and says so in the terminal. Skipped when `MONGODB_URI` is set in `backend/.env` or a MongoDB is already running on 27017.
 3. Start the API on port 4000 (restarts when you edit `backend/src`). On an empty database it creates the demo accounts and demo data for every module.
-4. Run `expo start --android`, which installs **Expo Go** on the emulator the first time and opens the app.
+4. Build the web app when the code changed since the last build (about a minute, while the emulator boots). The API serves it at **http://localhost:4000**, so the phone app and the web app run side by side on the same data.
+5. Run `expo start --android`, which installs **Expo Go** on the emulator the first time and opens the app.
 
 Press **Ctrl+C** to stop. `Stop_Server.bat` force-stops anything still running on ports 4000, 8081 and 27017.
 
@@ -66,6 +67,7 @@ Press **Ctrl+C** to stop. `Stop_Server.bat` force-stops anything still running o
 
 | Command | Purpose |
 |---|---|
+| `npm run setup` | Prepare a new PC: packages, `backend/.env`, local MongoDB and Android check |
 | `npm run backend` | API only (needs a MongoDB: run `node backend/src/scripts/localMongo.js`, or set `MONGODB_URI`) |
 | `npm run frontend` | Expo only |
 | `npm run emulator` | Boot the Android emulator only |
@@ -80,7 +82,7 @@ The same app also runs in a browser, with no phone or emulator needed.
 npm run web       # (or double-click Start_Web.bat)
 ```
 
-`npm run web` builds the web app into `frontend/dist` (about a minute), starts the local MongoDB and the API, and opens **http://localhost:4000**: the API serves the app and its data from the same address. Every page has its own address, so links, bookmarks, reloading and the browser's Back and Forward buttons all work. Windows 1024 px and wider get a sidebar layout; narrower windows and phones get the phone layout with the bottom tab bar. Press **Ctrl+C** to stop. After changing the app's code, run `npm run web` again to rebuild.
+`npm run web` builds the web app into `frontend/dist` (about a minute), starts the local MongoDB and the API, and opens **http://localhost:4000**: the API serves the app and its data from the same address. Every page has its own address, so links, bookmarks, reloading and the browser's Back and Forward buttons all work. Windows 1024 px and wider get a sidebar layout; narrower windows and phones get the phone layout with the bottom tab bar. Press **Ctrl+C** to stop. After changing the app's code, run `npm run web` (or `npm start`) again to rebuild.
 
 | Command | Purpose |
 |---|---|

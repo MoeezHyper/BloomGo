@@ -1,16 +1,14 @@
 #!/usr/bin/env node
-// One command to develop: boots the Android emulator (if nothing is connected),
+// One command to start everything: boots the Android emulator (if nothing is connected),
 // starts a local MongoDB (unless backend/.env points at another one), starts the API
-// with auto-reload, then launches Expo on the device.
+// with auto-reload, builds the web app if it changed (the API serves it), then launches
+// Expo on the device.
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
 const net = require('net');
-const os = require('os');
 const path = require('path');
+const { BACKEND, FRONTEND, findSdk, adbPath, emulatorPath, androidEnv, connectedDevices, listAvds, readEnvFile } = require('./shared');
 
-const ROOT = path.resolve(__dirname, '..');
-const BACKEND = path.join(ROOT, 'backend');
-const FRONTEND = path.join(ROOT, 'frontend');
 const API_PORT = Number(process.env.PORT) || 4000;
 const MONGO_PORT = 27017;
 const emulatorOnly = process.argv.includes('--emulator-only');
@@ -26,22 +24,9 @@ const yellow = c('33');
 const red = c('31');
 const log = (msg) => console.log(`${green('◆')} ${msg}`);
 
-function findSdk() {
-  const candidates = [
-    process.env.ANDROID_HOME,
-    process.env.ANDROID_SDK_ROOT,
-    isWin && 'D:\\sdk',
-    isWin && process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk'),
-    process.platform === 'darwin' && path.join(os.homedir(), 'Library', 'Android', 'sdk'),
-    path.join(os.homedir(), 'Android', 'Sdk'),
-  ].filter(Boolean);
-  return candidates.find((p) => fs.existsSync(path.join(p, 'platform-tools')));
-}
-
 const SDK = findSdk();
-const exe = (name) => (isWin ? `${name}.exe` : name);
-const ADB = SDK && path.join(SDK, 'platform-tools', exe('adb'));
-const EMULATOR = SDK && path.join(SDK, 'emulator', exe('emulator'));
+const ADB = SDK && adbPath(SDK);
+const EMULATOR = SDK && emulatorPath(SDK);
 const rawPath = process.env.PATH || process.env.Path || '';
 const extraPaths = [
   path.join(FRONTEND, 'node_modules', '.bin'),
@@ -50,59 +35,28 @@ const extraPaths = [
   SDK && path.join(SDK, 'emulator'),
 ].filter(Boolean);
 
-const env = { ...process.env };
+const env = androidEnv(SDK);
 const fullPath = [...extraPaths, rawPath].join(path.delimiter);
 env.PATH = fullPath;
 env.Path = fullPath;
-if (SDK) {
-  env.ANDROID_HOME = SDK;
-  env.ANDROID_SDK_ROOT = SDK;
-  // Some setups keep AVDs outside the user profile; only point there if it exists.
-  if (!env.ANDROID_AVD_HOME && isWin && fs.existsSync('D:\\.android\\avd')) env.ANDROID_AVD_HOME = 'D:\\.android\\avd';
-}
 
-// Minimal KEY=VALUE reader for backend/.env.
-function readEnvFile(file) {
-  if (!fs.existsSync(file)) return {};
-  return Object.fromEntries(
-    fs
-      .readFileSync(file, 'utf8')
-      .split(/\r?\n/)
-      .map((l) => l.match(/^\s*([A-Z0-9_]+)\s*=\s*(.*?)\s*$/))
-      .filter(Boolean)
-      .map((m) => [m[1], m[2].replace(/^['"]|['"]$/g, '')])
-  );
-}
 // A MongoDB connection string in backend/.env (Atlas, or an installed server) wins.
 const customMongo = !!(process.env.MONGODB_URI || readEnvFile(path.join(BACKEND, '.env')).MONGODB_URI);
 
 const run = (cmd, args) => spawnSync(cmd, args, { encoding: 'utf8', env });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-function connectedDevices() {
-  const out = run(ADB, ['devices']).stdout || '';
-  return out
-    .split(/\r?\n/)
-    .slice(1)
-    .map((l) => l.trim().split(/\s+/))
-    .filter(([serial, state]) => serial && state === 'device')
-    .map(([serial]) => serial);
-}
-
 async function ensureDevice() {
   if (!SDK) {
     console.log(yellow('! Android SDK not found. Set ANDROID_HOME, or start an emulator from Android Studio.'));
     return null;
   }
-  let devices = connectedDevices();
+  let devices = connectedDevices(SDK, env);
   if (devices.length) {
     log(`Using connected device ${bold(devices[0])}`);
     return devices[0];
   }
-  const avds = (run(EMULATOR, ['-list-avds']).stdout || '')
-    .split(/\r?\n/)
-    .map((s) => s.trim())
-    .filter((s) => s && !s.startsWith('INFO'));
+  const avds = listAvds(SDK, env);
   if (!avds.length) {
     console.log(yellow('! No Android Virtual Device found. Create one in Android Studio → Device Manager.'));
     return null;
@@ -114,7 +68,7 @@ async function ensureDevice() {
   const started = Date.now();
   while (Date.now() - started < 300000) {
     await sleep(2000);
-    devices = connectedDevices();
+    devices = connectedDevices(SDK, env);
     if (devices.length) {
       const booted = (run(ADB, ['-s', devices[0], 'shell', 'getprop', 'sys.boot_completed']).stdout || '').trim();
       if (booted === '1') {
@@ -229,7 +183,8 @@ async function startBackend() {
       env: { ...env, PORT: String(API_PORT), GOOGLE_LOCAL_TEST: env.GOOGLE_LOCAL_TEST ?? '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    prefixPipe(child.stdout, process.stdout, green('[api] '));
+    // The web app's address is logged by this script once its build is done.
+    prefixPipe(child.stdout, process.stdout, green('[api] '), (l) => !/^\s+Web app:/.test(l));
     prefixPipe(child.stderr, process.stderr, green('[api] '));
     child.on('exit', (code) => {
       if (code && !child.restarting && !api.killed) console.log(red(`[api] exited with code ${code} — will restart when you save a file in backend/src`));
@@ -264,16 +219,42 @@ async function startBackend() {
   };
 }
 
-// Web mode: MongoDB + API, then a fresh web build served by the API at http://localhost:4000.
-async function startWeb() {
-  if (!fs.existsSync(path.join(FRONTEND, 'node_modules'))) {
-    log('Installing app dependencies…');
-    spawnSync(isWin ? 'npm.cmd install' : 'npm install', { cwd: FRONTEND, stdio: 'inherit', shell: true, env });
-  }
+function installApp() {
+  if (fs.existsSync(path.join(FRONTEND, 'node_modules'))) return;
+  log('Installing app dependencies…');
+  spawnSync(isWin ? 'npm.cmd install' : 'npm install', { cwd: FRONTEND, stdio: 'inherit', shell: true, env });
+}
+
+// True when frontend/dist is missing or older than the app's code.
+function webBuildOutdated() {
+  const built = fs.statSync(path.join(FRONTEND, 'dist', 'index.html'), { throwIfNoEntry: false })?.mtimeMs;
+  if (!built) return true;
+  const newer = (p) => {
+    const st = fs.statSync(p, { throwIfNoEntry: false });
+    if (!st) return false;
+    return st.isDirectory() ? fs.readdirSync(p).some((name) => newer(path.join(p, name))) : st.mtimeMs > built;
+  };
+  return ['src', 'assets', 'app.json', 'package.json', '.env'].some((p) => newer(path.join(FRONTEND, p)));
+}
+
+function buildWeb() {
   log('Building the web app (about a minute)…');
   const expoBin = path.join(FRONTEND, 'node_modules', '.bin', isWin ? 'expo.cmd' : 'expo');
-  const build = spawnSync(`"${expoBin}" export --platform web --output-dir dist`, { cwd: FRONTEND, stdio: 'inherit', shell: true, env });
-  if (build.status !== 0) {
+  const build = spawn(`"${expoBin}" export --platform web --output-dir dist`, { cwd: FRONTEND, stdio: ['ignore', 'pipe', 'pipe'], shell: true, env });
+  // Errors and the final line matter; the long list of exported files doesn't.
+  const wanted = (l) => l.trim() && !/^(_expo|assets|node_modules|›|\s)|\(\d[\d.]* ?[kKM]?i?B\)|Bundling|^Starting Metro/.test(l);
+  prefixPipe(build.stdout, process.stdout, dim('[web] '), wanted);
+  prefixPipe(build.stderr, process.stderr, dim('[web] '));
+  return new Promise((resolve) => {
+    build.once('error', () => resolve(false));
+    build.once('close', (code) => resolve(code === 0));
+  });
+}
+
+// Web mode: MongoDB + API, then a fresh web build served by the API at http://localhost:4000.
+async function startWeb() {
+  installApp();
+  if (!(await buildWeb())) {
     console.log(red('Web build failed. See the errors above.'));
     process.exit(1);
   }
@@ -300,9 +281,14 @@ async function startWeb() {
   const devicePromise = ensureDevice();
   if (emulatorOnly) return void (await devicePromise);
 
+  installApp();
+  // Built while the emulator boots, and only when the code changed since the last build.
+  const webPromise = webBuildOutdated() ? buildWeb() : Promise.resolve(true);
   const mongo = await startLocalMongo();
   const backend = await startBackend();
   const serial = await devicePromise;
+  if (await webPromise) log(`Web app at ${bold(`http://localhost:${API_PORT}`)}`);
+  else console.log(yellow('! The web app could not be built (see the [web] lines above). The Android app still starts.'));
 
   // Tunnel the API port to the device (emulator or USB phone) so the app can use
   // localhost — more reliable than 10.0.2.2 and unaffected by the host firewall.
@@ -322,10 +308,6 @@ async function startWeb() {
     }, 5000).unref();
   }
 
-  if (!fs.existsSync(path.join(FRONTEND, 'node_modules'))) {
-    log('Installing app dependencies…');
-    spawnSync(isWin ? 'npm.cmd install' : 'npm install', { cwd: FRONTEND, stdio: 'inherit', shell: true, env });
-  }
   const expoBin = path.join(FRONTEND, 'node_modules', '.bin', isWin ? 'expo.cmd' : 'expo');
   const expoCmd = fs.existsSync(expoBin)
     ? `"${expoBin}" start ${serial ? '--android' : ''}`

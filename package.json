@@ -5,6 +5,7 @@
   "private": true,
   "scripts": {
     "postinstall": "npm install --prefix backend && npm install --prefix frontend",
+    "setup": "node scripts/setup.js",
     "start": "node scripts/dev.js",
     "dev": "node scripts/dev.js",
     "backend": "npm run dev --prefix backend",
