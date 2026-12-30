@@ -2,6 +2,18 @@
 
 A React Native (Expo) Android app with a Node.js API and a MongoDB database. Home owners get flower advice for their city and season, book gardeners, plan ceremony decor and send bouquets; gardeners and decorators manage the work that comes to them; an admin looks after accounts. The app has its own secure sign-in (bcrypt passwords, signed JWT session tokens, emailed reset codes, Google sign-in).
 
+![Home page of the web app](pics/web-home.png)
+
+![Four phone screens: home, planting calendar, ceremony planner and bouquet builder](pics/phone-screens.png)
+
+| Garden visits | Ceremony decor |
+|---|---|
+| ![List of booked garden visits](pics/web-bookings.png) | ![Decor plans with a decorator's quote](pics/web-decor.png) |
+| **Seasonal guide** | **Flower library** |
+| ![Seasonal guide with this week's weather](pics/web-seasonal.png) | ![Flower library with search and filters](pics/web-explore.png) |
+
+The [one-page summary](Smart_Home_Gardening_OnePager.pdf) covers what the app does and what is planned next.
+
 ## Modules
 
 | # | Module | What's included |
